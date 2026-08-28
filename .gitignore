@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.pytest_tmp/
+data/
+Google_drive_data_storage/
