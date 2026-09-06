@@ -83,12 +83,15 @@ class BookSnapshotMsg:
     asks: list[tuple[float, float]]
 
 
+# internal order representation
+
+
 @dataclass
 class MarketOrder:
     order_id: int
     agent_id: AgentId
     side: Side
-    size: float
+    size: int
     time: dt.datetime
 
 
@@ -97,9 +100,29 @@ class LimitOrder:
     order_id: int
     agent_id: AgentId
     side: Side
-    price: float
-    size: float
+    price: int
+    size: int
     time: dt.datetime
+
+
+# LOBSTER tape
+
+
+class LobsterEventType(Enum):
+    SUBMISSION = 1
+    PARTIAL_CANCEL = 2
+    DELETION = 3
+    EXECUTION_VISIBLE = 4
+
+
+@dataclass
+class LobsterEvent:
+    time: dt.datetime
+    event_type: LobsterEventType
+    order_id: int
+    size: int  # lot
+    price: int  # price * 10000
+    direction: int  # 1 = buy, -1 = sell (maker side)
 
 
 class Exchange:
@@ -117,13 +140,21 @@ class Exchange:
         self.tick_size = tick_size
         self.lot_size = lot_size
 
-        self.bids: dict[float, deque[LimitOrder]] = {}
-        self.asks: dict[float, deque[LimitOrder]] = {}
-        self._bid_heap: list[float] = []
-        self._ask_heap: list[float] = []
+        price_scale = tick_size * 10_000
+        if abs(price_scale - round(price_scale)) > 1e-6:
+            raise ValueError(
+                "tick_size must be a multiple of 1e-4 to be representable in LOBSTER's "
+                "price*10000 fixed-point convention"
+            )
+        self._price_scale = round(price_scale)
+
+        self.bids: dict[int, deque[LimitOrder]] = {}
+        self.asks: dict[int, deque[LimitOrder]] = {}
+        self._bid_heap: list[int] = []
+        self._ask_heap: list[int] = []
         self.orders_by_id: dict[int, LimitOrder] = {}
         self._trade_seq = itertools.count(1)
-        self.trade_tape: list[tuple[dt.datetime, float, float]] = []
+        self.tape: list[LobsterEvent] = []
 
     # protocol
 
@@ -149,38 +180,47 @@ class Exchange:
     # order handling
 
     def _handle_limit(self, now: dt.datetime, msg: LimitOrderMsg) -> None:
-        if not self._valid_price(msg.price) or not self._valid_size(msg.size):
+        price = self._price_to_ticks(msg.price)
+        size = self._size_to_lots(msg.size)
+        if price is None or size is None:
             self._route(
                 msg.agent_id,
                 OrderRejectedMsg(msg.order_id, "invalid price/size increment"),
             )
             return
-        if msg.post_only and self._would_cross(msg.side, msg.price):
+        if msg.post_only and self._would_cross(msg.side, price):
             self._route(
                 msg.agent_id,
                 OrderRejectedMsg(msg.order_id, "post_only order would cross the book"),
             )
             return
 
-        order = LimitOrder(
-            msg.order_id, msg.agent_id, msg.side, msg.price, msg.size, now
-        )
+        order = LimitOrder(msg.order_id, msg.agent_id, msg.side, price, size, now)
         self._route(order.agent_id, OrderAcceptedMsg(order.order_id))
         self._match(now, order)
 
         if order.size > 0:
             self._add_resting_order(order)
+            self._log(
+                now,
+                LobsterEventType.SUBMISSION,
+                order.order_id,
+                order.size,
+                order.price,
+                self._direction(order.side),
+            )
         else:
             self._route(order.agent_id, DoneMsg(order.order_id, "filled"))
 
     def _handle_market(self, now: dt.datetime, msg: MarketOrderMsg) -> None:
-        if not self._valid_size(msg.size):
+        size = self._size_to_lots(msg.size)
+        if size is None:
             self._route(
                 msg.agent_id, OrderRejectedMsg(msg.order_id, "invalid size increment")
             )
             return
 
-        order = MarketOrder(msg.order_id, msg.agent_id, msg.side, msg.size, now)
+        order = MarketOrder(msg.order_id, msg.agent_id, msg.side, size, now)
         self._route(order.agent_id, OrderAcceptedMsg(order.order_id))
         self._match(now, order)
 
@@ -197,6 +237,14 @@ class Exchange:
         if not book[order.price]:
             del book[order.price]
         del self.orders_by_id[order.order_id]
+        self._log(
+            now,
+            LobsterEventType.DELETION,
+            order.order_id,
+            order.size,
+            order.price,
+            self._direction(order.side),
+        )
         self._route(msg.agent_id, DoneMsg(order.order_id, "canceled"))
 
     def _handle_snapshot_request(
@@ -234,11 +282,29 @@ class Exchange:
                     dec = min(resting.size, incoming.size)
                     resting.size -= dec
                     incoming.size -= dec
+                    direction = self._direction(resting.side)
                     if resting.size <= 0:
                         queue.popleft()
                         del self.orders_by_id[resting.order_id]
+                        self._log(
+                            now,
+                            LobsterEventType.DELETION,
+                            resting.order_id,
+                            dec,
+                            resting.price,
+                            direction,
+                        )
                         self._route(
                             resting.agent_id, DoneMsg(resting.order_id, "self-trade")
+                        )
+                    else:
+                        self._log(
+                            now,
+                            LobsterEventType.PARTIAL_CANCEL,
+                            resting.order_id,
+                            dec,
+                            resting.price,
+                            direction,
                         )
                     continue
 
@@ -246,14 +312,23 @@ class Exchange:
                 trade_id = next(self._trade_seq)
                 resting.size -= trade_size
                 incoming.size -= trade_size
-                self.trade_tape.append((now, best_price, trade_size))
+                self._log(
+                    now,
+                    LobsterEventType.EXECUTION_VISIBLE,
+                    resting.order_id,
+                    trade_size,
+                    best_price,
+                    self._direction(resting.side),
+                )
+                fill_price = self._ticks_to_price(best_price)
+                fill_size = self._lots_to_size(trade_size)
                 self._route(
                     resting.agent_id,
                     FillMsg(
                         resting.order_id,
                         trade_id,
-                        best_price,
-                        trade_size,
+                        fill_price,
+                        fill_size,
                         resting.side,
                         "maker",
                     ),
@@ -263,8 +338,8 @@ class Exchange:
                     FillMsg(
                         incoming.order_id,
                         trade_id,
-                        best_price,
-                        trade_size,
+                        fill_price,
+                        fill_size,
                         incoming.side,
                         "taker",
                     ),
@@ -287,11 +362,11 @@ class Exchange:
         book[order.price].append(order)
         self.orders_by_id[order.order_id] = order
 
-    def _push_price(self, side: Side, price: float) -> None:
+    def _push_price(self, side: Side, price: int) -> None:
         heap = self._bid_heap if side is Side.BUY else self._ask_heap
         heapq.heappush(heap, -price if side is Side.BUY else price)
 
-    def _best_price(self, side: Side) -> Optional[float]:
+    def _best_price(self, side: Side) -> Optional[int]:
         heap = self._bid_heap if side is Side.BUY else self._ask_heap
         book = self.bids if side is Side.BUY else self.asks
         while heap:
@@ -301,7 +376,7 @@ class Exchange:
             heapq.heappop(heap)
         return None
 
-    def _would_cross(self, side: Side, price: float) -> bool:
+    def _would_cross(self, side: Side, price: int) -> bool:
         opposite_best = self._best_price(Side.SELL if side is Side.BUY else Side.BUY)
         if opposite_best is None:
             return False
@@ -310,23 +385,59 @@ class Exchange:
     def _levels(self, side: Side, depth: int) -> list[tuple[float, float]]:
         book = self.bids if side is Side.BUY else self.asks
         prices = sorted(book, reverse=(side is Side.BUY))[:depth]
-        return [(p, sum(o.size for o in book[p])) for p in prices]
+        return [
+            (self._ticks_to_price(p), self._lots_to_size(sum(o.size for o in book[p])))
+            for p in prices
+        ]
 
-    # validation
+    # tick/lot <-> float
 
-    def _valid_price(self, price: Optional[float]) -> bool:
+    def _price_to_ticks(self, price: Optional[float]) -> Optional[int]:
         if price is None or price <= 0:
-            return False
-        steps = price / self.tick_size
-        return abs(steps - round(steps)) < 1e-9
+            return None
+        ticks = round(price / self.tick_size)
+        if abs(ticks * self.tick_size - price) > self.tick_size * 1e-6:
+            return None
+        return ticks
 
-    def _valid_size(self, size: Optional[float]) -> bool:
+    def _ticks_to_price(self, ticks: int) -> float:
+        return ticks * self.tick_size
+
+    def _size_to_lots(self, size: Optional[float]) -> Optional[int]:
         if size is None or size <= 0:
-            return False
-        steps = size / self.lot_size
-        return abs(steps - round(steps)) < 1e-6
+            return None
+        lots = round(size / self.lot_size)
+        if abs(lots * self.lot_size - size) > self.lot_size * 1e-6:
+            return None
+        return lots
+
+    def _lots_to_size(self, lots: int) -> float:
+        return lots * self.lot_size
+
+    def _direction(self, side: Side) -> int:
+        return 1 if side is Side.BUY else -1
 
     # internal
+
+    def _log(
+        self,
+        time: dt.datetime,
+        event_type: LobsterEventType,
+        order_id: int,
+        size: int,
+        price_ticks: int,
+        direction: int,
+    ) -> None:
+        self.tape.append(
+            LobsterEvent(
+                time,
+                event_type,
+                order_id,
+                size,
+                price_ticks * self._price_scale,
+                direction,
+            )
+        )
 
     def _route(self, agent_id: AgentId, msg) -> None:
         self.kernel.send_message(self.my_id, agent_id, msg)

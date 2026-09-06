@@ -6,7 +6,7 @@ import pandas as pd
 from agent.market_maker import MarketMaker
 from agent.noise_trader import NoiseTrader
 from agent.value_trader import OUOracle, ValueTrader
-from exchange import Exchange
+from exchange import Exchange, LobsterEvent
 from kernel import AgentId, Kernel
 
 start_time = dt.datetime(2026, 1, 1, 9, 30)
@@ -67,7 +67,20 @@ agents = [exchange, market_maker, value_trader, *noise_traders]
 kernel.set_agents(agents)
 kernel.run(start_time, start_time + duration)
 
-tape = pd.DataFrame(exchange.trade_tape, columns=["time", "price", "size"])
-print(f"Total trades: {len(tape)}, trading volume: {tape['size'].sum():.4f}")
+
+def tape_to_dataframe(tape: list[LobsterEvent]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Time": [e.time for e in tape],
+            "Event Type": [e.event_type.value for e in tape],
+            "Order ID": [e.order_id for e in tape],
+            "Size": [e.size for e in tape],
+            "Price": [e.price for e in tape],
+            "Direction": [e.direction for e in tape],
+        }
+    )
+
+
+tape = tape_to_dataframe(exchange.tape)
 if not tape.empty:
     print(tape.describe(include="all"))
