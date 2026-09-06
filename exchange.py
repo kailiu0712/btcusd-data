@@ -20,7 +20,7 @@ class Side(Enum):
 @dataclass
 class LimitOrderMsg:
     agent_id: AgentId
-    order_id: int
+    client_order_id: int
     side: Side
     price: float
     size: float
@@ -30,7 +30,7 @@ class LimitOrderMsg:
 @dataclass
 class MarketOrderMsg:
     agent_id: AgentId
-    order_id: int
+    client_order_id: int
     side: Side
     size: float
 
@@ -52,12 +52,13 @@ class BookSnapshotRequestMsg:
 
 @dataclass
 class OrderAcceptedMsg:
+    client_order_id: int
     order_id: int
 
 
 @dataclass
 class OrderRejectedMsg:
-    order_id: int
+    client_order_id: int
     reason: str
 
 
@@ -154,6 +155,7 @@ class Exchange:
         self._ask_heap: list[int] = []
         self.orders_by_id: dict[int, LimitOrder] = {}
         self._trade_seq = itertools.count(1)
+        self._order_seq = itertools.count(1)
         self.tape: list[LobsterEvent] = []
 
     # protocol
@@ -185,18 +187,23 @@ class Exchange:
         if price is None or size is None:
             self._route(
                 msg.agent_id,
-                OrderRejectedMsg(msg.order_id, "invalid price/size increment"),
+                OrderRejectedMsg(msg.client_order_id, "invalid price/size increment"),
             )
             return
         if msg.post_only and self._would_cross(msg.side, price):
             self._route(
                 msg.agent_id,
-                OrderRejectedMsg(msg.order_id, "post_only order would cross the book"),
+                OrderRejectedMsg(
+                    msg.client_order_id, "post_only order would cross the book"
+                ),
             )
             return
 
-        order = LimitOrder(msg.order_id, msg.agent_id, msg.side, price, size, now)
-        self._route(order.agent_id, OrderAcceptedMsg(order.order_id))
+        order_id = next(self._order_seq)
+        order = LimitOrder(order_id, msg.agent_id, msg.side, price, size, now)
+        self._route(
+            order.agent_id, OrderAcceptedMsg(msg.client_order_id, order.order_id)
+        )
         self._match(now, order)
 
         if order.size > 0:
@@ -216,12 +223,16 @@ class Exchange:
         size = self._size_to_lots(msg.size)
         if size is None:
             self._route(
-                msg.agent_id, OrderRejectedMsg(msg.order_id, "invalid size increment")
+                msg.agent_id,
+                OrderRejectedMsg(msg.client_order_id, "invalid size increment"),
             )
             return
 
-        order = MarketOrder(msg.order_id, msg.agent_id, msg.side, size, now)
-        self._route(order.agent_id, OrderAcceptedMsg(order.order_id))
+        order_id = next(self._order_seq)
+        order = MarketOrder(order_id, msg.agent_id, msg.side, size, now)
+        self._route(
+            order.agent_id, OrderAcceptedMsg(msg.client_order_id, order.order_id)
+        )
         self._match(now, order)
 
         reason = "filled" if order.size <= 0 else "no_liquidity"

@@ -8,8 +8,11 @@ from exchange import (
     BookSnapshotMsg,
     BookSnapshotRequestMsg,
     CancelOrderMsg,
+    DoneMsg,
     FillMsg,
     LimitOrderMsg,
+    OrderAcceptedMsg,
+    OrderRejectedMsg,
     Side,
 )
 from kernel import AgentId, Kernel
@@ -42,6 +45,8 @@ class MarketMaker:
         self.bid_id: Optional[int] = None
         self.ask_id: Optional[int] = None
         self._order_seq = itertools.count(1)
+        self.client_to_exchange: dict[int, int] = {}
+        self.pending_cancels: set[int] = set()
 
     def kernel_start(self, start_time: dt.datetime) -> None:
         self.kernel.set_wakeup(self.my_id, start_time)
@@ -64,7 +69,29 @@ class MarketMaker:
             self._requote(msg)
         elif isinstance(msg, FillMsg):
             self.inventory += msg.size if msg.side is Side.BUY else -msg.size
-        # OrderAcceptedMsg / DoneMsg / OrderRejectedMsg：ignore
+        elif isinstance(msg, OrderAcceptedMsg):
+            self.client_to_exchange[msg.client_order_id] = msg.order_id
+
+            # cancel before Ack arrives
+            if msg.client_order_id in self.pending_cancels:
+                self.kernel.send_message(
+                    self.my_id,
+                    self.exchange_id,
+                    CancelOrderMsg(self.my_id, msg.order_id),
+                )
+                self.pending_cancels.remove(msg.client_order_id)
+        elif isinstance(msg, OrderRejectedMsg):
+            if msg.client_order_id in self.pending_cancels:
+                self.pending_cancels.remove(msg.client_order_id)
+
+            if self.bid_id == msg.client_order_id:
+                self.bid_id = None
+            if self.ask_id == msg.client_order_id:
+                self.ask_id = None
+        elif isinstance(msg, DoneMsg):
+            self.client_to_exchange = {
+                k: v for k, v in self.client_to_exchange.items() if v != msg.order_id
+            }
 
     def _requote(self, snapshot: BookSnapshotMsg) -> None:
         if snapshot.bids and snapshot.asks:
@@ -109,16 +136,18 @@ class MarketMaker:
         )
 
     def _cancel_quotes(self) -> None:
-        if self.bid_id is not None:
-            self.kernel.send_message(
-                self.my_id, self.exchange_id, CancelOrderMsg(self.my_id, self.bid_id)
-            )
-            self.bid_id = None
-        if self.ask_id is not None:
-            self.kernel.send_message(
-                self.my_id, self.exchange_id, CancelOrderMsg(self.my_id, self.ask_id)
-            )
-            self.ask_id = None
+        for cid in [self.bid_id, self.ask_id]:  # bid_id is client_id
+            if cid is not None:
+                if cid in self.client_to_exchange:
+                    self.kernel.send_message(
+                        self.my_id,
+                        self.exchange_id,
+                        CancelOrderMsg(self.my_id, self.client_to_exchange[cid]),
+                    )
+                else:
+                    self.pending_cancels.add(cid)
+        self.bid_id = None
+        self.ask_id = None
 
     def _round_to_tick(self, price: float) -> float:
         return round(round(price / self.tick_size) * self.tick_size, 10)
