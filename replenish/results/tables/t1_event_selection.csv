@@ -1,0 +1,17 @@
+selection,step,n
+A@5bps,selected,2250
+A@5bps,registered_at_t_plus,2250
+A@5bps,depleted_L_gt_0,1872
+A@5bps,above_min_depletion,1099
+A@10bps,selected,2250
+A@10bps,registered_at_t_plus,2250
+A@10bps,depleted_L_gt_0,1851
+A@10bps,above_min_depletion,1081
+B@5bps,selected,11245
+B@5bps,registered_at_t_plus,11245
+B@5bps,depleted_L_gt_0,8834
+B@5bps,above_min_depletion,6859
+B@10bps,selected,11245
+B@10bps,registered_at_t_plus,11245
+B@10bps,depleted_L_gt_0,8689
+B@10bps,above_min_depletion,5257

@@ -1,0 +1,8 @@
+dataset                           0ms        1ms       10ms       50ms      200ms     1000ms     5000ms
+Kraken BTC/USD (L3)                 -      0.983          -          -      0.984          -          -
+Kraken SOL/USD (L3)                 -      0.974          -          -      0.978          -          -
+Coinbase BTC/USD (L2)           0.056      0.065      0.099      0.194      0.350      0.500      0.534
+Coinbase SOL/USD (L2)           0.198      0.226      0.340      0.475      0.606      0.787      0.934
+
+Share of traded quantity matched to a passive removal, one day each.
+Chosen: Kraken 1 ms, Coinbase 200 ms.

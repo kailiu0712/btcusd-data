@@ -1,0 +1,27 @@
+# The working tree is ~5.0 GB, almost all of it market data and derived caches.
+# Everything ignored below accounts for ~4.99 GB of that; what remains is ~88 MB
+# of source, figures, tables and write-ups, with no single file over ~6 MB.
+#
+# Nothing ignored here is authored: the parquet files are either raw exchange
+# feeds or reconstructions the pipelines rebuild from them. If the raw feeds
+# ever need to travel with the code, they need Git LFS or a data bucket - they
+# are individually up to 620 MB, well past GitHub's 100 MB hard limit.
+
+# Raw feeds (Kraken L3, Coinbase L2) and every derived table.
+*.parquet
+*.npz
+
+# Reconstruction caches, at any depth. Rebuilt by re-running the pipelines.
+cache/
+
+# Numba's on-disk kernel cache.
+*.nbc
+*.nbi
+
+# Python bytecode.
+__pycache__/
+*.pyc
+*.pyo
+
+# Notebook scratch state.
+.ipynb_checkpoints/

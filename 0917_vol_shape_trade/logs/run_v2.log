@@ -1,0 +1,18 @@
+[11:49:02] kraken_btc: cache hit
+[11:49:03] kraken_btc: volatility targets done
+[11:49:03] kraken_sol: cache hit
+[11:49:04] kraken_sol: volatility targets done
+[11:49:04] coinbase_btc: cache hit
+[11:49:04] coinbase_btc: volatility targets done
+[11:49:04] coinbase_sol: cache hit
+[11:49:05] coinbase_sol: volatility targets done
+[11:49:05] tables written
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+[11:49:08] kraken_btc: figures written
+[11:49:11] kraken_sol: figures written
+[11:49:13] coinbase_btc: figures written
+[11:49:16] coinbase_sol: figures written
+[11:49:17] comparison figure written
+[11:49:17] markdown written: C:\Users\kai\liukh\CALM\Stylized facts\0917_vol_shape_trade\figures\v2\santafe_v2.md

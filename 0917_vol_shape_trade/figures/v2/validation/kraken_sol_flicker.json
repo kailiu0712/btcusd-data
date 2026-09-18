@@ -1,0 +1,19 @@
+{
+  "dominant_size": 1500.0,
+  "n_orders": 323635,
+  "share_of_arrival_volume": 0.3848919174562024,
+  "median_life_s": 0.223207684,
+  "n_ever_traded": 2,
+  "share_ever_traded": 6.179801319387582e-06,
+  "other_median_life_s": 3.001393928,
+  "other_share_ever_traded": 0.008498450726125291,
+  "level_p10": 6.0,
+  "level_p50": 7.0,
+  "level_p90": 8.0,
+  "fill_share_at_level_p50": 0.00018132684456194945,
+  "mid_move_window_s": 0.223207684,
+  "mid_move_p99_ticks": 1.999664306640625,
+  "mid_move_p999_ticks": 3.99932861328125,
+  "ticks_needed_to_reach": 6,
+  "p_mid_moves_far": 0.00016960311917287035
+}

@@ -1,0 +1,14 @@
+[17:08:40] kraken_btc: cache hit
+[17:08:40] kraken_sol: cache hit
+[17:08:40] coinbase_btc: cache hit
+[17:08:40] coinbase_sol: cache hit
+[17:08:40] tables written
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+[17:08:42] kraken_btc: figures written
+[17:08:44] kraken_sol: figures written
+[17:08:46] coinbase_btc: figures written
+[17:08:47] coinbase_sol: figures written
+[17:08:48] comparison figure written
+[17:08:48] summary.md section written

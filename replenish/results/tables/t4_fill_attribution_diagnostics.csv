@@ -1,0 +1,2 @@
+lifecycle_rows,trade_rows,book_rows,removal_events,addition_events,traded_btc_total,traded_btc_matched,matched_share_all,matched_share_in_band,executed_btc_attributed,cancelled_btc_attributed,price_changing_amendments,fill_match_tolerance_ns
+21667018,181911,21485107,9424161,12059180,13650.555056322246,13360.161494692933,0.9787266114505127,0.981534624206381,13360.161494692931,6915933.583546625,0,1000000

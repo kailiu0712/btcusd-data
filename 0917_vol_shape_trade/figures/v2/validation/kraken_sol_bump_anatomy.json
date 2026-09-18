@@ -1,0 +1,20 @@
+{
+  "band_lo": 6,
+  "band_hi": 8,
+  "band_rows": 833485,
+  "band_qty": 640311499.4044418,
+  "all_rows": 3970182,
+  "all_qty": 1261269665.5425105,
+  "band_qty_share": 0.5076721631365203,
+  "top_size": 1500.0,
+  "top_size_share_of_band": 0.7571994262963515,
+  "top5_size_share_of_band": 0.7953934471289836,
+  "top5_size_share_elsewhere": 0.21456273523692518,
+  "busiest_hour": 14,
+  "busiest_hour_share": 0.09296780443699,
+  "day_shares": {
+    "2026-08-05": 0.3792,
+    "2026-08-06": 0.2878,
+    "2026-08-07": 0.333
+  }
+}

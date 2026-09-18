@@ -1,0 +1,19 @@
+Flush-splice equivalence check  -  src/check_flush_equivalence.py
+Kraken BTC/USD, 2026-08-04 (warm-up) + 2026-08-05, run twice: once with a
+1 s flush splice, once with no splice at all.
+
+flush rows spliced : 86398 | 0
+quote rows         : 728994 vs 728994
+  exch_ns   identical: True
+  recv_ns   identical: True
+  bid       identical: True
+  ask       identical: True
+QUOTE TAPES IDENTICAL: True
+  kernel_packets             flush=  17,087,234  none=  17,087,234  OK
+  kernel_rows                flush=  23,821,609  none=  23,821,609  OK
+  kernel_crossed_packets     flush=           0  none=           0  OK
+  kernel_repairs             flush=           3  none=           3  OK
+  kernel_evicted             flush=   6,519,154  none=   6,519,154  OK
+  kernel_orphan_deletes      flush=         209  none=         209  OK
+  kernel_snapshot_blocks     flush=          11  none=          11  OK
+  kernel_bad_rows            flush=           0  none=           0  OK

@@ -1,0 +1,243 @@
+The Extended Santa Fe Model
+Model Setup
+There are two market participants, a market maker and a noise trader.
+The events of the noise trader submitting buy (or sell) market orders follow a Poisson process .
+Each market order has the same size .
+The market maker consider the first  levels (unit: tick size) w.r.t. some reference price . For
+each level , the events of the market maker submitting bid (or ask) limit orders follow a
+Poisson process . Each market order has the same size .
+For each level , suppose its total volume is , the events of the market maker cancelling bid (or
+ask) limit orders in that level follow an inhomogeneous Poisson process . If such an
+event happens, a random order from the corresponding level will be chosen for cancellation.
+The bid side and the ask side share the same parameters and all Poisson processes are independent.
+The reference price  could be the mid price and it may also be the reference price from an
+oracle. The oracle, if used, will be modelled as a BM .
+Parameter Estimation
+Estimation of the volatility  is omitted here, since it's a whole other issue.
+Hyperparameter  is not estimated but manually chosen.
+The empirical data we have in time interval  are the limit order arrival events
+, the order cancel events  and the trades (a.k.a.
+market order arrivals) , where
+: event time
+: bid (buy) for +1, ask (sell) for -1
+: price
+: size
+PP(μ)
+q  
+0
+L m(t)
+l = 1, ⋯ , L
+PP(λ  )l q  
+0
+l V
+ 
+(t)l
+PP(ν  V  (t))l l
+m(t)
+σWt
+σ
+L
+[0, T ]
+{ t  , s  , p  , q  }  
+i
+LO
+i
+LO
+i
+LO
+i
+LO
+i=1
+NLO { t  , s  , p  , q  }  
+i
+C
+i
+C
+i
+C
+i
+C
+i=1
+N  
+C
+{ t  
+, s  
+, p  
+, q  
+}
+ 
+i
+M O
+i
+M O
+i
+MO
+i
+MO
+i=1
+NMO
+t
+s ∈ { +1, −1 }
+p
+q
+
+Through orderbook reconstruction, we would also obtain the corresponding orderbook snapshots of
+the limit order arrival events and the order cancellation events. Therefore we can convert the prices 
+into levels  w.r.t. mid price. The closest level would be 1, and the second closest level would be 2,
+etc. This will drastically simplify the calibration.
+We also denote the total (bid and ask) size of the price level  at time  to be  and the average
+total level size at level  to be .
+ serves as the unit of order, so it makes more sense to choose it as some statistics of the empirical
+data instead of the tick size. Moreover, since the distribution of the order size is heavy-tailed, I would
+prefer median over mean to reduce the outlier effect:
+ can be easily estimated via
+For each level ,  is estimated via
+The cancel rates are a bit tricky due to their dependence on the level sizes . The way to estimate
+it is
+Simulation
+This model is a continuous Markov process and can therefore be simulated as such:
+Suppose the level sizes of the orderbook is  at time .
+When an event arrives
+1. Let 
+p
+ 
+i
+∗
+d  
+i
+∗
+l t V  (t)l
+l  V l
+q
+ 
+0
+q  =0 median({ q  }  )i
+LO
+i=1
+N
+ 
+LO
+μ
+μ =
+  
+q
+ 
+T ⋅ q  
+0
+1
+i=1
+∑
+N MO
+i
+MO
+l = 1, ⋯ , L λ  
+l
+λ
+ 
+=l
+  
+q
+ ⋅T ⋅ q  
+0
+1
+i=1
+∑
+N LO
+i
+LO 1(d
+ =i
+LO l)
+V  (t)l
+ν  =l
+  q  ⋅
+ V  (t)dt∫0
+T
+l
+1
+i=1
+∑
+N C
+i
+C 1(d  =i
+C l) =   q  ⋅T ⋅  V l
+1
+i=1
+∑
+N C
+i
+C 1(d  =i
+C l)
+V  (t), V  (t), l =l
+b
+l
+a 1, ⋯ , L t
+Λ(t) = 2μ + 2
+ 
+λ
+ 
++∑l=1
+L
+l
+ 
+ν
+ 
+(V
+ 
+(t) +∑l=1
+L
+l l
+b V
+ 
+(t))l
+a
+
+2. Choose whether it's a market order arrival (prob. ), or a limit order arrival at level  (prob. 
+), or an order cancellation at level  (prob. )
+market order arrival: submit a market order with random side
+limit order arrival: submit a limit order with random side at level 
+order cancallation: randomly cancel an order at level , chosen from both sides combined
+3. Draw the next event time from .
+The initial orderbook can be whichever deemed reasonable. We only analyze its stablized behavior
+after a certain burn-in period.
+Target
+What do we expect from this simulation? Which quantities do we want the simulation to match with the
+real data?
+1. Mean orderbook shape: expressed as the mean size of the first  levels.
+2. Price trajectory and volatility: a diffusive price trajectory is expected, i.e. ACF of returns should be
+almost 0, but note that directional macro trends aren't modelled in this simulation. Optional traits
+are:
+Volatility clustering: real data has long-range power-law dependence in absolute and squared
+returns but the simulation probably won't demonstrate this.
+Return distribution: focus on the fat-tailedness.
+Variance signature plot: how realized volatility changes as the sampling frequency goes from
+high to low.
+3. Trades: trade rate, mean trade size (this serves as a sanity check).
+4. Mean bid-ask spread. Optional traits are:
+Spread distribution and the fraction of time the spread is 1 tick
+Order book resilience: the impulse response of depth and spread after a market order
+depletes the best quote.
+Queue imbalance predictive power: use OFI or OBI.
+Note that this is not an exhaustive list.
+ 
+Λ(t)
+2μ l  
+Λ(t)
+2λ  
+l
+l
+ 
+Λ(t)
+ν
+ 
+(V
+ 
+(t)+V
+ 
+(t))l l
+b
+l
+a
+l
+l
+t + Exp(Λ(t))
+L

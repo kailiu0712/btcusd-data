@@ -1,0 +1,29 @@
+[10:13:29] kraken_btc: cache hit
+[10:13:31] kraken_btc: test 1 shape done (both clocks)
+[10:13:33] kraken_btc: test 2 volatility done
+[10:13:33] kraken_btc: test 3 volume done
+[10:13:33] kraken_sol: cache hit
+[10:13:35] kraken_sol: test 1 shape done (both clocks)
+[10:13:37] kraken_sol: test 2 volatility done
+[10:13:37] kraken_sol: test 3 volume done
+[10:13:37] coinbase_btc: cache hit
+[10:13:38] coinbase_btc: test 1 shape done (both clocks)
+[10:13:41] coinbase_btc: test 2 volatility done
+[10:13:41] coinbase_btc: test 3 volume done
+[10:13:41] coinbase_sol: cache hit
+[10:13:42] coinbase_sol: test 1 shape done (both clocks)
+[10:13:45] coinbase_sol: test 2 volatility done
+[10:13:45] coinbase_sol: test 3 volume done
+[10:13:45] tables written
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+findfont: Failed to find font weight semibold, now using 700.
+[10:13:51] kraken_btc: figures written
+[10:13:57] kraken_sol: figures written
+[10:14:03] coinbase_btc: figures written
+[10:14:08] coinbase_sol: figures written
+[10:14:12] comparison figures written
+[10:14:12] summary.md written

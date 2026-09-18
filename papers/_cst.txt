@@ -1,0 +1,1467 @@
+A stochastic model for order book dynamics
+Rama Cont, Sasha Stoikov, Rishi Talreja
+IEOR Dept, Columbia University, New York
+rama.cont@columbia.edu, sashastoikov@gmail.com, rt2146@columbia.edu
+We propose a stochastic model for the continuous-time dynamics of a limit order book. The model strikes
+a balance between two desirable features: it captures key empirical properties of order book dynamics and
+its analytical tractability allows for fast computation of various quantities of interest without resorting to
+simulation. We describe a simple parameter estimation procedure based on high-frequency observations of
+the order book and illustrate the results on data from the Tokyo stock exchange. Using Laplace transform
+methods, we are able to eﬃciently compute probabilities of various events, conditional on the state of the
+order book: an increase in the mid-price, execution of an order at the bid before the ask quote moves, and
+execution of both a buy and a sell order at the best quotes before the price moves. Comparison with high-
+frequency data shows that our model can capture accurately the short term dynamics of the limit order
+book.
+Key words : Limit order book, ﬁnancial engineering, Laplace transform inversion, queueing systems,
+simulation.
+1
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+2
+Contents
+1 Introduction 3
+2 A continuous-time model for a stylized limit order book 4
+2 . 1 L i m i to r d e r b o o k s ..................................... 4
+2 . 2 D y n a m i c s o f t h e o r d e r b o o k................................ 5
+3 Parameter estimation 6
+3 . 1 D e s c r i p t i o n o f t h e d a t a s e t ................................. 6
+3 . 2 E s t i m a t i o n p r o c e d u r e ................................... 7
+4 Laplace transform methods for computing conditional probabilities 8
+4 . 1 L a p l a c e t r a n s f o r m s a n d ﬁ r s t - p a s s a g e t i m e s o f b i r t h - d e a t h p r o c e s s e s.......... 9
+4 . 2 D i r e c t i o n o f p r i c e m o v e s.................................. 1 0
+4 . 3 E x e c u t i n g a n o r d e r b e f o r e t h e m i d - p r i c e m o v e s ..................... 1 2
+4 . 4 M a k i n g t h e s p r e a d ..................................... 1 3
+5 Numerical Results 15
+5 . 1 L o n g t e r m b e h a v i o r .................................... 1 5
+5 . 1 . 1 S t e a d y s t a t e s h a p e o f t h e b o o k.......................... 1 5
+5.1.2 Volatility ...................................... 1 5
+5 . 2 C o n d i t i o n a l d i s t r i b u t i o n s ................................. 1 6
+5.2.1 One-step transition probabilities . . ....................... 1 6
+5 . 2 . 2 D i r e c t i o n o f p r i c e m o v e s.............................. 1 7
+5 . 2 . 3 E x e c u t i n g a n o r d e r b e f o r e t h e m i d - p r i c e m o v e s................. 1 8
+5 . 2 . 4 M a k i n g t h e s p r e a d................................. 1 8
+6C o n c l u s i o n 18
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+3
+1. Introduction
+The evolution of prices in ﬁnancial markets results from the interaction of buy and sell orders
+through a rather complex dynamic process. Studies of the mechanisms involved in trading ﬁnancial
+assets have traditionally focused on quote-driven markets, where a market maker or dealer central-
+izes buy and sell orders and provides liquidity by setting bid and ask quotes. The NYSE specialist
+system is an example of this mechanism. In recent years, Electronic Communications Networks
+(ECN’s) such as Archipelago, Instinet, Brut and Tradebook have captured a large share of the
+order ﬂow by providing an alternative order-driven trading system. These electronic platforms
+aggregate all outstanding limit orders in a limit order book that is available to market participants
+and market orders are executed against the best available prices. As a result of the ECN’s popular-
+ity, established exchanges such as the NYSE, Nasdaq, the Tokyo Stock Exchange and the London
+Stock Exchange have adopted electronic order-driven platforms, either fully or partially through
+“hybrid” systems.
+The absence of a centralized market maker, the mechanical nature of execution of orders and
+–last but not least– the availability of data have made order-driven markets interesting candidates
+for stochastic modelling . At a fundamental level, models of order book dynamics may provide
+some insight into the interplay between order ﬂow, liquidity and price dynamics Bouchaud et al.
+(2002), Smith et al. (2003), Farmer et al. (2004), Foucault et al. (2005). At the level of applications,
+such models provide a quantitative framework for investors and trading desks to optimize trade
+execution strategies Alfonsi et al. (2007), Obizhaeva and Wang (2006). An important motivation
+for modelling high-frequency dynamics of order books is to use the information on the current
+state of the order book to predict its short-term behavior. The focus is therefore on conditional
+probabilities of events, given the state of the order book.
+The dynamics of a limit order book resembles in many aspects that of a queuing system. Limit
+orders wait in a queue to be executed against market orders (or canceled). Drawing inspiration
+from this analogy, we model a limit order book as a continuous-time Markov process that tracks the
+number of limit orders at each price level in the book. The model strikes a balance between three
+desirable features: it can be easily calibrated to high-frequency data, reproduces various empirical
+features of order books and is analytically tractable. In particular, we show that our model is
+simple enough to allow the use of Laplace transform techniques from the queueing literature to
+compute various conditional probabilities. These include the probability of the mid-price increasing
+in the next move, the probability of executing an order at the bid before the ask quote moves and
+the probability of executing both a buy and a sell order at the best quotes before the price moves,
+given the state of the order book. We illustrate these computations in a model estimated from
+order book data for a stock on the Tokyo stock exchange.
+Related literature. Various recent studies have focused on limit order books. Given the com-
+plexity of the structure and dynamics of order books, it has been diﬃcult to construct models
+that are both statistically realistic and amenable to rigorous quantitative analysis. Parlour (1998)
+and Foucault et al. (2005), Rosu (forthcoming) pr opose equilibrium models of limit order books.
+These models provide interesting insights into the price formation process but contain unobserv-
+able parameters that govern agent preferences. Thus, they are diﬃcult to estimate and use in
+applications. Some empirical studies on properties of limit order books are Bouchaud et al. (2002),
+Farmer et al. (2004), and Ho lliﬁeld et al. (2004). These studies provide an extensive list of sta-
+tistical features of order book dynamics which are challenging to incorporate in a single model.
+Bouchaud et al. (2008), Smith et al. (2003), Bovier et al. (2006), Luckock (2003), and Maslov and
+Mills (2001) propose stochastic models of order book dy namics in the spirit of the one proposed
+here but focus on unconditional / steady–state distributions of various quantities rather than the
+conditional quantities we focus on here.
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+4
+The model proposed here is admittedly simpler in structure than some others existing in the
+literature: it does not incorporate strategic interaction of traders as in game theoretic approaches
+Parlour (1998), Foucault et al. (2005) and Rosu (forthcoming), nor does it account for “long
+memory” features of the order ﬂow as pointed out by Bouchaud et al. (2002) and Bouchaud et al.
+(2008). However, contrarily to these models, it leads to an analytically tractable framework where
+parameters can be easily estimated from empirical data and various quantities of interest may be
+computed eﬃciently.
+Outline. The paper is organized as follows. §2 describes a stylized model for the dynamics of
+a limit order book, where the order ﬂow is described by independent Poisson processes. Estima-
+tion of model parameters from high-frequency order book time series data is described in §3a n d
+illustrated using data from the Tokyo Stock Exchange. In§4 we show how this model can be used
+to compute conditional probabilities of various types of events relevant for trade execution using
+Laplace transform methods. §5 explores steady state properties of the model using Monte Carlo
+simulation and compares conditional probabilities computed by simulation to those computed with
+the Laplace transform methods presented in §4.
+2. A continuous-time model for a stylized limit order book
+2.1. Limit order books
+Consider a ﬁnancial asset traded in an order-driven market. Market participants can post two types
+of buy/sell orders. A limit order is an order to trade a certain amount of a security at a given price.
+Limit orders are posted to a electronic trading system and the state of outstanding limit orders
+can be summarized by stating the quantities posted at each price level: this is known as the limit
+order book. The lowest price for which there is an outstanding limit sell order is called theask price
+and the highest buy price is called the bid price.
+A market order is an order to buy/sell (a certain quantity of) the asset at the best available
+price in the limit order book. When a market order arrives it is matched with the best available
+price in the limit order book and a trade occurs. The quantities available in the limit order book
+are updated accordingly.
+A limit order sits in the order book until it is either executed against a market order or it is
+canceled. A limit order may be executed very quickly if it corresponds to a price near the bid and
+the ask, but may take a long time if the market price moves away from the requested price or if
+the requested price is too far from the bid/ask. Alternatively, a limit order can be canceled at any
+time.
+We consider a market where limit orders can be placed on a price grid {1,...,n } representing
+multiples of a price tick. We track the state of the order book with a continuous-time process
+X(t) ≡ (X1(t),...,X n(t))t≥0,w h e r e|Xp(t)| is the number of outstanding limit orders at price p,
+1 ≤ p ≤ n.I f Xp(t) < 0, then there are −Xp(t) bid orders at price p;i f Xp(t) > 0, then there are
+Xp(t) ask orders at price p.
+The ask price pA(t)a tt i m et is then deﬁned by
+pA(t)=i n f{p =1 ,...,n, X p(t) > 0}∧ (n+1 ).
+Similarly, the bid price pB(t) is deﬁned by
+pB(t) ≡ sup{p =1 ,...,n, X p(t) < 0, }∨ 0
+Notice that when there are no ask orders in the book we force an ask price ofn+1a n dw h e nt h e r e
+are no bid orders in the book we force a bid price of 0. Themid-price pM (t)a n dt h ebid-ask spread
+s(t) are deﬁned by
+pM (t) ≡ pB(t)+ pA(t)
+2 and s(t) ≡ pA(t) − pB(t).
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+5
+Since most of the trading activity takes place in the vicinity of the bid and ask prices, it is useful
+to keep track of the number of outstanding orders at a given distance from the bid/ask. To this
+end, we deﬁne
+QB
+i (t)=
+{
+XpA(t)−i(t)0 <i<p A(t)
+0 pA(t) ≤ i<n , (1)
+the number of buy orders at a distance i from the ask and
+QA
+i (t)=
+{
+XpB(t)+i(t)0 <i<n − pB(t)
+0 n − pB(t) ≤ i<n , (2)
+the number of sell orders at a distancei from the bid. AlthoughX(t)a n d(pA(t),pB(t),QA(t),QB(t))
+contain the same information, the second representation highlights the shape or depth of the book
+relative to the best quotes.
+2.2. Dynamics of the order book
+Let us now describe how the limit order book is updated by the inﬂow of new orders. For a state
+x ∈ Zn and 1 ≤ p ≤ n, deﬁne
+xp±1 ≡ x ± (0,..., 1,..., 0),
+where the 1 in the vector on the right-hand side is in the p-th component. Assuming that all
+orders are of unit size (in empirical examples we will take this unit to be the average size of limit
+orders observed for the asset),
+• a limit buy order at price level p<p A(t) increases the quantity at level p: x → xp−1
+• a limit sell order at price level p>p B(t) increases the quantity at level p: x → xp+1
+• a market buy order decreases the quantity at the ask price: x → xpA(t)−1
+• a market sell order decreases the quantity at the bid price: x → xpB(t)+1
+• a cancellation of an oustanding limit buy order at price levelp<p A(t) decreases the quantity
+at level p: x → xp+1
+• a cancellation of an oustanding limit sell order at price level p>p B(t) decreases the quantity
+at level p: x → xp−1
+The evolution of the order book is thus driven by the incoming ﬂow of market orders, limit orders
+and cancellations at each price level, each of which can be represented as a counting process. It
+is empirically observed Bouchaud et al. (2002) that incoming orders arrive more frequently in the
+vicinity of the current bid/ask price and the rate of arrival of these orders depends on the distance
+to the bid/ask.
+To capture these empirical features in a model that is analytically tractable and allows to
+compute quantities of interest in applications –most notably conditional probabilities of various
+events– we propose a stochastic model where the events outlined above are modelled using
+independent Poisson processes. More precisely, we assume that, for i ≥ 1,
+• Limit buy (resp. sell) orders arrive at a distance of i ticks from the opposite best quote at
+independent, exponential times with rate λ(i),
+• Market buy (resp. sell) orders arrive at independent, exponential times with rate μ,
+• Cancellations of limit orders at a distance of i ticks from the opposite best quote occur at a
+rate proportional to the number of outstanding orders: if the number of outstanding orders at that
+level is x then the cancellation rate is θ(i)x. This assumption can be understood as follows: if we
+have a batch of x outstanding orders, each of which can be canceled at an exponential time with
+parameter θ(i), then the overall cancellation rate for the batch is θ(i)x.
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+6
+• The above events are mutually independent.
+Typically, the arrival ratesλ : {1,...,n }→ [0, ∞) are decreasing functions of the distance to the
+bid/ask: most orders are placed close to the current price. Empirical studies suggest a power law
+λ(i)= k
+iα
+as a plausible speciﬁcation (see Zovko and Farmer (2002) or Bouchaud et al. (2002)).
+Given the above assumptions, X is a continuous-time Markov chain with state space Zn and
+transition rates given by
+x → xp−1 with rate λ(pA(t) − p)f o r p<p A(t),
+x → xp+1 with rate λ(p − pB(t)) for p>p B(t),
+x → xpB(t)+1 with rate μ
+x → xpA(t)−1 with rate μ
+x → xp+1 with rate θ(pA(t) − p)|xp| for p<p A(t),
+x → xp−1 with rate θ(p − pB(t))|xp| for p>p B(t),
+Proposition 1 X is an ergodic Markov process. In particular, X has a proper stationary distri-
+bution.
+Proof. Deﬁne N ≡ (N(t),t ≥ 0), where N(t) ≡ ∑ n
+i=1 |Xi(t)|.T h e nX(t)=( 0,..., 0) if and only
+if N(t)=0 . B u tN is simply a birth-death process with birth rate bounded from above by λ ≡
+2 ∑ n
+i=0 λ(i) and death rate in state i, μi ≡ 2μ+iθ. Then, we have the inequalities
+∞∑
+i=1
+λi
+μ1 ··· μi
+<
+∞∑
+i=1
+1
+i!
+(λ
+θ
+)i
+= e
+λ
+θ − 1 < ∞,
+and
+∞∑
+i=1
+μ1 ··· μi
+λi >
+M∑
+i=1
+μ1 ··· μi
+λi +
+∞∑
+i=M+1
+(2μ+Mθ
+λ
+)i
+= ∞,
+for M> 0 chosen large enough so that 2μ+Mθ>λ . Therefore, by (Asmussen 2003, Corollary 2.5)
+the birth-death process is ergodic. Since X is clearly irreducible, it follows that X is also ergodic.
+□
+The ergodicity ofX is a desirable feature: it allows to compare time averages of various quantities
+(average shape of the order book, average price impact, etc.) to expectations of these quantities
+computed in the model. The steady-state behavior of X will be further discussed in §5.1.
+3. Parameter estimation
+3.1. Description of the data set
+Our data consists of time-stamped sequences of trades (market orders) and quotes (prices, quan-
+tities of outstanding limit orders) for the 5 best price levels on each side of the order book, for
+stocks traded on the Tokyo stock exchange. This data set, referred to as Level II order book data,
+provides a more detailed view of price dynamics than the Trade and Quotes (TAQ) data often used
+for high frequency data analysis, which consist of prices and sizes of trades (market orders) and
+time-stamped updates in the price and size of the bid and ask quotes.
+In Table 1, we display a sample of three consecutive trades for Sky Perfect Communications.
+Each row provides the time, size and price of a market order. We also display a sample of Level II
+bid side quotes. Each row displays the 5 bid prices (pb1, pb2, pb3, pb4 and pb5), as well as the
+quantity of shares bid at these respective prices (qb1, qb2, qb3, qb4, qb5).
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+7
+time
+ price
+ size
+9:11:01
+ 74300
+ 1
+9:11:04
+ 74600
+ 2
+9:11:19
+ 74400
+ 1
+time
+ pb1
+ pb2
+ pb3
+ pb4
+ pb5
+ qb1
+ qb2
+ qb3
+ qb4
+ qb5
+9:11:01
+ 74300
+ 74200
+ 74000
+ 73900
+ 73800
+ 12
+ 13
+ 1
+ 52
+ 11
+9:11:03
+ 74400
+ 74300
+ 74200
+ 74000
+ 73900
+ 20
+ 12
+ 13
+ 1
+ 52
+9:11:04
+ 74400
+ 74300
+ 74200
+ 74000
+ 73900
+ 21
+ 11
+ 13
+ 1
+ 52
+9:11:05
+ 74400
+ 74300
+ 74200
+ 74000
+ 73900
+ 34
+ 4
+ 13
+ 1
+ 52
+9:11:19
+ 74400
+ 74300
+ 74200
+ 74000
+ 73900
+ 33
+ 4
+ 13
+ 1
+ 52
+Table 1 A sample of 3 trades and 5 quotes for Sky Perfect Communications
+3.2. Estimation procedure
+Recall that in our stylized model we assume orders to be of unit size. In the data set, we ﬁrst
+compute the average size of market orders Sm, of limit orders Sl and of canceled orders Sc and
+choose the size unit to be the average size of a limit orderSl:ab l o c ko fo r d e r so fs i z eSl is counted
+as one event. The limit order arrival rate function for 1≤ i ≤ 5 can be estimated by
+ˆλ(i)= Nl(i)
+T ,
+where Nl(i) is the total number of limit orders that arrived at a distance i from the opposite best
+quote. Nl(i) is obtained by enumerating the number of times that a quote increases in size at a
+distance of 1 ≤ i ≤ 5 ticks from the opposite best quote. We then extrapolate by ﬁtting a power
+law function of the form
+ˆλ(i)= k
+iα
+(suggested by Zovko and Farmer (2002) or Bouchaud et al. (2002)). The power law parameters k
+and α are obtained by a least squares ﬁt
+min
+k,α
+5∑
+i=1
+(
+ˆλ(i) − k
+iα
+)2
+.
+Estimated arrival rates at distances 0≤ i ≤ 10 from the opposite best quote are displayed in Figure
+1(a).
+The arrival rate of market orders is then estimated by
+ˆμ = Nm
+T
+Sm
+Sl
+,
+where T is the length of our sample (in minutes) and Nm is the number of market orders. Note
+that we ignore market orders that do not aﬀect the best quotes, as is the case when a market order
+is matched by a hidden or ‘iceberg’ order.
+Since the cancellation rate in our model is proportional to the number of orders at a particular
+price level, in order to estimate cancellation rate we ﬁrst need to estimate the steady state shape of
+the order book Qi, which is the average number of orders at a distance ofi ticks from the opposite
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+8
+1 2 3 4 5 6 7 8 9 10
+0
+0.2
+0.4
+0.6
+0.8
+1
+1.2
+1.4
+1.6
+1.8
+2
+Distance from opposite quote
+ 
+ 
+data
+model
+(a) Limit orders rates
+1 2 3 4 5 6 7 8 9 10
+0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+0.9
+Distance from opposite quote
+Arrival rate
+ 
+ 
+data
+model
+(b) Cancellation rates
+Figure 1 The arrival rates as a function of the distance from the opposite quote
+i
+1
+ 2
+ 3
+ 4
+ 5
+ˆλ(i)
+ 1.85
+ 1.51
+ 1.09
+ 0.88
+ 0.77
+ˆθ(i)
+ 0.71
+ 0.81
+ 0.68
+ 0.56
+ 0.47
+ˆμ
+ 0.94
+k
+ 1.92
+α
+ 0.52
+Table 2 Estimated parameters: Sky Perfect Communications.
+best quote, for 1 ≤ i ≤ 5. If M is the number of quote rows and SB
+i (j) the number of shares bid at
+ad i s t a n c eo fi ticks from the ask on the jth row, for 1 ≤ j ≤ M,w eh a v e
+QB
+i = 1
+Sl
+1
+M
+M∑
+j=1
+SB
+i (j)
+The vector QA
+i is obtained analogously and Qi is the average of QA
+i and QB
+i .
+An estimator for the cancellation rate function is then given by
+ˆθ(i)= Nc(i)
+TQi
+Sc
+Sl
+for i ≤ 5a n d ˆθ(i)= ˆθ(5) for i> 5.
+The ﬁtted values are displayed in Figure 1(b). Nc(i) is obtained by counting the number of times
+that a quote decreases in size at a distance of 1≤ i ≤ 5 ticks from the opposite best quote, excluding
+decreases due to market orders.
+Estimated parameter values for Sky Perfect Communications are given in Table 2.
+4. Laplace transform methods for computing conditional probabilities
+As noted above, an important motivation for modelling high-frequency dynamics of order books
+is to use the information provided by the limit order book for predicting short-term behavior of
+various quantities which are useful in trade execution and algorithmic trading. For instance, the
+probability of the mid-price moving up versus down, the probability of executing a limit order
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+9
+at the bid before the ask quote moves and the probability of executing both a buy and a sell
+order at the best quotes before the price moves. These quantities can be expressed in terms of
+conditional probabilities of events, given the state of the order book. In this section we show that
+the model proposed in §2 allows such conditional probabilities to be analytically computed using
+Laplace methods. After presenting some background on Laplace transforms in§4.1, we give various
+examples of these computations. The probability of an increase in the mid-price is discussed in
+§4.2, the probability that a limit order executes before the price moves is discussed in §4.3 and
+the probability of executing both a buy and a sell limit order before the price moves is discussed
+in §4.4. Laplace transform methods allow eﬃcient computation of these quantities, bypassing the
+need for Monte Carlo simulation.
+4.1. Laplace transforms and ﬁrst-passage times of birth-death processes
+We ﬁrst recall some basic facts about two-sided Laplace transforms and discuss the computation
+of Laplace transforms for ﬁrst-passage times of birth-death processes (Abate and Whitt (1999)).
+Given a function f : R → R, its two-sided Laplace transform is given by
+ˆf(s)=
+∫ ∞
+−∞
+e−stf(t)dt,
+where s is a complex numbers. When f is the probability density function (pdf) of some random
+variable X, its two-sided Laplace transform can also be written as
+ˆf(s)= E[e−sX].
+In this case, we also say thatˆf is the two-sided Laplace transform of the random variable itself. We
+work with two-sided Laplace transforms here because for our purposes the function f will usually
+correspond to the pdf of a random variable with both positive and negative support. From now
+on, we drop the preﬁx “two-sided” when referring to two-sided Laplace transforms. When we say
+conditional Laplace-transform of the random variable X conditional on the event A,w em e a nt h e
+Laplace transform of the conditional pdf of X given A.
+Recall that if X and Y are independent random variables with well-deﬁned Laplace transforms,
+then
+ˆfX+Y (s)= E[e−s(X+Y )]= E[e−sX]E[e−sY ]= ˆfX(s) ˆfY (s). (3)
+If for some γ ∈ R we have
+∫∞
+−∞ | ˆf(σ + iω)|dω < ∞ and f(t) is continuous at t, then the inverse
+transform is given by the Bromwich contour integral
+f(t)= 1
+2πi
+∫ σ+i∞
+σ−i∞
+ets ˆf(s)ds. (4)
+The continued fraction associated with a sequence{an,n ≥ 1} of partial numerators and{bn,n ≥
+1} of partial denominators, which are complex numbers with an ⁄=0f o ra l ln ≥ 1, is the sequence
+{wn,n ≥ 1},w h e r e
+wn = t1 ◦t2 ◦···◦ tn(0),n ≥ 1,t k(u)= ak
+bk +u,k ≥ 1.
+If w ≡ limn→∞ wn, then the continued fraction is said to be convergent and the limit w is said to
+be the value of the continued fraction (Abate and Whitt (1999)). In this case, we write
+w ≡ Φ∞
+n=1
+an
+bn
+.
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+10
+Consider now a birth-death process with constant birth rate λ and death rates μi in state i ≥ 1,
+and let σb denote the ﬁrst-passage time of this process to 0 given it begins in state b. Next, notice
+that we can write σB as the sum
+σb = σb,b−1 +σb−1,b−2 + ··· +σ1,0,
+where σi,i−1 denotes the ﬁrst-passage time of the birth-death process from the state i to the state
+i −1, for i =1 ,...,b , and all terms on the right-hand side are independent. Ifˆfb denotes the Laplace
+transform of σb and ˆfi,i−1 denotes the Laplace transform of σi,i−1,f o ri =1 ,...,b ,t h e nw eh a v eb y
+(3),
+ˆfb(s)=Π b
+i=1
+ˆfi,i−1(s). (5)
+Therefore, in order to compute ˆfb, it suﬃces to compute the simpler Laplace transforms ˆfi,i−1,f o r
+i =1 ,...,b . By Equation (4.9) of Abate and Whitt (1999), we see that the Laplace transform of
+ˆfi,i−1 is given by
+ˆfi,i−1(s)= −1
+λΦ∞
+k=i
+−λμk
+λ+μk +s. (6)
+The computation there is based on a recursive relationship between the ˆfi,i−1, i =1 ,...,b ,w h i c h
+is derived by considering the ﬁrst transition of the birth-death process. Combining (5) and (6), we
+obtain
+ˆfb(s)=
+(
+−1
+λ
+)b (
+Πb
+i=1Φ∞
+k=i
+−λμk
+λ+μk +s
+)
+. (7)
+We will use this result in all our computations below.
+4.2. Direction of price moves
+We now compute the probability that the mid-price increases at its next move. The ﬁrst move in
+the mid-price occurs at the ﬁrst-passage time of the bid or ask queue to zero or, if the bid/ask
+spread is greater than one, the ﬁrst time a limit order arrives inside the spread. Throughout this
+section, let XA ≡ XpA(·)(·)a n dXB ≡| XpB(·)(·)|,a n dl e tσA and σB be the ﬁrst-passage times of
+XA and XB to 0, respectively. Let WB ≡{ WB(t),t ≥ 0} (WA ≡{ WA(t),t ≥ 0}) denote the number
+of orders remaining at the bid (ask) at time t of the initial XB(0) (XA(0)) orders and let ϵB (ϵA)
+be the ﬁrst-passage time of WB (WA) to 0. Furthermore, let T be the time of the ﬁrst change in
+mid-price:
+T ≡ inf{t ≥ 0,p M (t) ⁄= pM (0)}.
+In this subsection, we are interested in computing the conditional probability that the mid-price
+increases before decreasing:
+P[pM (T) >p M (0)|XA(0) =a,XB(0) =b,s(0) =S], (8)
+where S> 0. For ease of notation, we will omit the conditioning variables in all proofs below.
+The idea for computing (8) is to observe that XA and XB behave as independent birth-death
+processes and WA and WB behave as independent pure-death processes for t ≤ T. More precisely:
+Lemma 2 Let s(0) =S.T h e n
+1. There exist independent birth-death processes ˜XA and ˜XB with birth rate λ(S) and death rate
+μ+iθ(S) in state i ≥ 1, such that for all 0 ≤ t ≤ T , ˜XA(t)= XA(t) and ˜XB(t)= XB(t).
+2. There exist independent pure death processes ˜WA and ˜WB with death rate μ+iθ(S) in state i ≥
+1, such that for all 0 ≤ t ≤ T , ˜WA(t)= WA(t) and ˜WB(t)= WB(t). Furthermore, ˜WA is independent
+of ˜XB , ˜WB is independent of ˜XA, ˜WA ≤ ˜XA and ˜WB ≤ ˜XB .
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+11
+The conditional probability (8) can then be computed as follows:
+Proposition 3 (Probability of increase in mid-price) Let ˆfj,S be given by
+ˆfj,S(s)=
+(
+− 1
+λ(S)
+)j (
+Πb
+i=1Φ∞
+k=i
+−λ(S)(μ+kθ(S))
+λ(S)+ μ+kθ(S)+ s
+)
+, (9)
+for j ≥ 1,a n dl e t ΛS ≡ ∑ S−1
+i=1 λ(i).T h e n(8) is given by the inverse Laplace transform of
+ˆFa,b,S(s)= 1
+s
+(
+ˆfb,S(s+ΛS)+ ΛS
+ΛS +s(1 − ˆfb,S(s+ΛS))
+)(
+ˆfa,S(ΛS − s)+ ΛS
+ΛS − s(1 − ˆfa,S(ΛS − s))
+)
+,
+(10)
+evaluated at 0. When S =1 , (10) reduces to
+ˆFa,b,1(s)= 1
+s
+ˆfa,1(s) ˆfb,1(−s). (11)
+Proof. We will ﬁrst focus on the special case when S = 1 and then extend the analysis to the
+case S> 1u s i n gL e m m a4b e l o w .C o n s t r u c t˜XA and ˜XB as in Lemma 2. When S = 1, the price
+changes for the ﬁrst time exactly when one of the two independent birth-death processes ˜XA and
+˜XB reaches the state 0 for the ﬁrst time. Both of these birth-death processes have constant birth
+rates λ(1) and death rates μ + iθ(1), i ≥ 1. Thus, given our initial conditions, the distribution of
+T is given by the minimum of the independent ﬁrst passage times σA and σB. Furthermore, the
+quantity (8) is given by P[σA <σ B]. By (7), the conditional Laplace transform of σA − σB given
+the initial conditions is given by ˆfa,1(s) ˆfb,1(−s) so that the conditional Laplace transform of the
+cumulative distribution function (cdf) of σA −σB is given by (11). Thus, our desired probability is
+given by the inverse Laplace transform of (11) evaluated at 0.
+We now move on to the case where S> 1. Let σi
+A denote the ﬁrst time an ask order arrives i
+ticks away from the bid andσi
+B denote the ﬁrst time a bid order arrivesi ticks away from the ask,
+for i =1 ,...,S − 1. The time of the ﬁrst change in mid-price is now given by
+T = σA ∧ σB ∧ min{σi
+A,σ i
+B,i =1 ,...,S − 1}.
+Notice that ˜XA and ˜XB are independent of the mutually independent arrival times σi
+A, σi
+B,f o r
+i =1 ,...,S − 1. Also, notice that σi
+A and σi
+B are exponentially distributed with rates λ(i)f o r
+i =1 ,...,S −1. The ﬁrst change in mid-price is an increase if there is an arrival of a limit bid order
+within S − 1 ticks of the best ask or ˜XA hits zero, before there is an arrival of a limit ask order
+within S − 1 ticks of the best bid or ˜XB hits zero. Thus, the quantity (8) can be written as
+P[σA ∧ σ1
+B ∧ ... ∧ σS−1
+B <σ B ∧ σ1
+A ∧ ... ∧ σS−1
+A ]= P[σA ∧ σΣ
+B <σ B ∧ σΣ
+A], (12)
+where σΣ
+A and σΣ
+B are independent exponential random variables both with rate Λ S.I no r d e rt o
+compute (12), we ﬁrst need to compute the conditional Laplace transform of the minimumσB ∧σΣ
+A.
+This is given in Lemma 4, substitutingσΣ
+A for Z. The conditional Laplace transform of the random
+variable σB ∧σΣ
+A −σA ∧σΣ
+B can then be computed using (3) and the probability (8) can be computed
+by inverting the conditional Laplace transform of the cdf of this random variable and evaluating
+at 0 as in the case S =1 . □
+Lemma 4 Let Z be an exponentially distributed random variable with parameter Λ. Then the
+Laplace transform of the random variable σB ∧ Z is given by
+ˆfb(s+Λ )+ Λ
+Λ+ s(1 − ˆfb(s+Λ ) ),
+where ˆfb is given in (9).
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+12
+Proof. We ﬁrst compute the densityfσB ∧Z of the random variableσB ∧Z in terms of the density
+fb of the random variable σB.S i n c eZ is exponential with rate Λ, we have for all t ≥ 0,
+P[σB ∧ Z<t ]=1 − P[σB >t ]P[Z>t ]=1 − (1 − FσB (t))e−Λt.
+Taking derivatives with respect to t gives
+fσB ∧Z(t)= fb(t)e−Λt +Λ ( 1− Fb(t))e−Λt,
+for t ≥ 0, where Fb(t)i st h ec d fo fσB.A l s o ,fσB ∧Z(t)=0f o r t< 0. The Laplace transform ofσB ∧Z
+is thus given by
+ˆfσB ∧Z(s)=
+∫ ∞
+−∞
+e−stfσB ∧σΣ
+B
+(t)dt
+=
+∫ ∞
+0
+e−st (
+fb(t)e−Λt +Λ( 1 − Fb(t))e−Λt)
+ds
+=
+∫ ∞
+0
+e−t(s+Λ)fb(t)dt +Λ
+∫ ∞
+0
+(1 − Fb(t))e−t(s+Λ)dt
+= ˆfb(s+Λ )+ Λ
+Λ+ s
+(
+1 − ˆfb(s+Λ )
+)
+,
+where the last equality follows from integration by parts. □
+Proposition 3 yields a numerical procedure for computing the probability that the next change
+in the mid-price will be an increase. We discuss implementation of the procedure in §5.2.3.
+4.3. Executing an order before the mid-price moves
+Traders who submit limit orders obtain a better price than if they had submitted a market order
+but face the risk of non-execution and the “winner’s curse”. Whereas a market order executes with
+certainty, limit orders stay in the order book until either a matching order is entered or the order is
+canceled. The probability that a limit order is executed before the price moves is therefore useful in
+quantifying the choice between a limit order and a market order. We now compute the probability
+that an order placed at the bid price is executed before any movement in the mid-price, given that
+the order is not canceled. Our result holds for initial spread S ≡ s(0) ≥ 1, but we remark that in
+the case where S = 1 the probability we are interested is equal to the probability that the order is
+executed before the mid-price moves away from the desired price, given the order is not canceled.
+Although we focus here on an order placed at the bid price, since our model is symmetric in bids
+and asks, our result also holds for orders placed at the ask price.
+We introduce some new notation, which we will used in this subsection as well as the next. Let
+NCb (NCa) denote the event that an order that never gets canceled is placed at the bid (ask) at
+time 0.
+Then, the probability that an order placed at the bid is executed before the mid-price moves is
+given by
+P[ϵB <T |XB(0) =b,XA(0) =a,s(0) =S,NC b]. (13)
+Proposition 5 (Probability of order execution before mid-price moves) Deﬁne ˆfa,S(s)
+as in (9) and let ˆgj,S be given by
+ˆgj,S(s)=Π j
+i=1
+μ+θ(S)(i − 1)
+μ+θ(S)(i − 1) +s (14)
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+13
+for j ≥ 1,a n dl e tΛS ≡ ∑ S−1
+i=1 λ(i). Then the quantity (13) is given by the inverse Laplace transform
+of
+ˆFa,b,S(s)= 1
+sˆgb,S(s)
+(
+ˆfb,S(2ΛS − s)+ 2ΛS
+2ΛS − s(1 − ˆfb,S(2ΛS − s))
+)
+, (15)
+evaluated at 0.W h e nS =1 , (15) reduces to
+ˆFa,b,1(s)= 1
+sˆgb,1(s) ˆfa,1(−s). (16)
+Proof. Construct ˜XA and ˜WB using Lemma 2. Let us ﬁrst consider the case S =1 .L e tT
+′
+≡
+ϵB ∧T denote the ﬁrst time when either the process˜WB hits 0 or the mid-price changes. Conditional
+on an inﬁnitely patient order being placed at the bid price at time 0,T
+′
+is the ﬁrst time when either
+that order gets executed or the mid-price changes. Notice that conditional on our initial conditions,
+ϵB is given by a sum ofb independent exponentially distributed random variables with parameters
+μ+(i −1)θ(1), for i =1 ,...,b , and independent of ˜XA. Thus, the conditional Laplace transform of
+ϵB given our initial conditions is given by (14). Since, in the case S = 1 the mid-price can change
+before time ϵB if and only if σA <ϵB, the quantity (13) can be written simply asP[ϵB <σ A]. Using
+(3) with the conditional Laplace transforms of ϵB and σA, given in (14) and (9) respectively, we
+obtain (16).
+This analysis can be extended to the case where S> 1 just as in the proof of Proposition 3.
+When S> 1, our desired quantity can be written as P[ϵB <σ A ∧ σΣ
+B ∧ σΣ
+A]. Since the conditional
+distribution of σΣ
+B ∧σΣ
+A is exponential with parameter 2ΛS. As in the proof of Proposition 3, Lemma
+4 then yields the result. □
+4.4. Making the spread
+We now compute the probability that two orders, one placed at the bid price and one placed at the
+ask price, are both executed before the mid-price moves, given that the orders are not canceled.
+If the probability of executing both a buy and a sell limit order before the price moves is high, a
+statistical arbitrage strategy can be designed by submitting limit orders at the bid and the ask and
+wait for both orders to execute. If both orders execute before the price moves, the strategy has paid
+oﬀ the bid-ask spread: we refer to this situation as “making the spread”. Otherwise, losses may be
+minimized by submitting a market order and losing the bid-ask spread. We restrict attention to
+the case where the initial spread is one tick: S = 1. The probability of making the spread can be
+expressed as
+P[max{ϵA,ϵB } <T |XB(0) =b,XA(0) =a,s(0) = 1,NC a,NC b]. (17)
+The following result allows to compute this probability using Laplace transform methods:
+Proposition 6 The probability (17) of making the spread is given by ha,b +hb,a, where
+ha,b =
+∞∑
+i=0
+a∑
+j=1
+P[ϵj <σ i]
+∫ ∞
+0
+PX
+0,i(t)PW
+a,j(t)gb(t)dt, (18)
+where
+PX
+0,i(t)= e−λX(t)λX(t)i
+i! ,λ X(t) ≡ λ
+θ
+(
+1 − e−θt)
+(19)
+PW
+a,j(t) ≡
+(
+eQW
+a t
+)
+a,j
+≡
+( ∞∑
+k=0
+tk
+k!(QW
+a )k
+)
+a,j
+(20)
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+14
+QW
+a ≡
+⎡
+⎢⎢⎢⎢⎢⎣
+00 0 ··· 0
+μ −μ 0 ··· 0
+0 μ+θ −μ − θ ··· 0
+... ... . . . . . . ...
+00 ··· μ+( a − 1)θ −μ − (a − 1)θ
+⎤
+⎥⎥⎥⎥⎥⎦
+. (21)
+and gb is the inverse Laplace transform of ˆgb,1, which is given in (14).
+Proof. Since S =1 , T =m i n{σA,σB }, and the quantity (17) can be written as
+P[max{ϵB,ϵA} < min{σB,σA}]. (22)
+Construct ˜XA, ˜XB, ˜WA and ˜WB using Lemma 2. Let T
+′
+=m a x{ϵA,ϵB }∧ T denote the ﬁrst time
+when either both the processes ˜WA and ˜WB have hit 0 or the mid-price has changed. Conditional
+on inﬁnitely patient orders being placed at the best bid and ask prices at time 0, T
+′
+is the ﬁrst
+time when either both the orders get executed or the mid-price changes. Furthermore, by Lemma
+2, ˜WA and ˜WB are independent pure death processes with death rate μ+ iθ(1) in state i ≥ 1, and
+˜WA(t) ≤ ˜XA(t)a n d ˜WB(t) ≤ ˜XB(t). This implies that ϵA and ϵB are independent and σA and σB
+are independent with ϵA ≤ σA and ϵB ≤ σB. Using these properties we obtain
+P[max{ϵB,ϵA} < min{σB,σA}]= P[ϵB <σ A,ϵA <σ B]
+= P[ϵB <σ A,ϵA <σ B,ϵB <ϵA]+ P[ϵB <σ A,ϵA <σ B,ϵA <ϵB]
+= P[ϵA <σ B,ϵB <ϵA]+ P[ϵB <σ A,ϵA <ϵB]
+= ha,b +hb,a (23)
+where we deﬁne ha,b = P[ϵB <ϵA <σ B], the probability that the order placed at the bid is executed
+before the order placed at the ask and the order at the ask is executed before the bid quote
+disappears. We now focus on computing ha,b. Conditioning on the value of ϵB gives
+ha,b =
+∫ ∞
+0
+P[ϵB <ϵA <σ B |ϵB = t]gb(t)dt. (24)
+Focusing on the ﬁrst factor in the integrand in (24) and conditioning on the values of ˜XB(t)a n d
+˜WA(t)g i v e su s
+P[ϵB <ϵA <σ B |ϵB = t]=
+∞∑
+i=0
+a∑
+j=0
+P[ϵB <ϵA <σ B |ϵB = t, ˜XB(t)= i, ˜WA(t)= j]P[ ˜XB(t)= i, ˜WA(t)= j|ϵB = t]
+=
+∞∑
+i=0
+a∑
+j=1
+P[ϵj <σ i]P[ ˜XB(t)= i|ϵB = t]P[ ˜WA(t)= j|ϵB = t]
+=
+∞∑
+i=0
+a∑
+j=1
+P[ϵj <σ i]P[ ˜XB(t)= i|ϵB = t]P[ ˜WA(t)= j] (25)
+Combining the equations (23)-(25) and using Tonelli’s theorem to interchange the integral and the
+summation gives us
+ha,b =
+∞∑
+i=0
+a∑
+j=1
+P[ϵj <σ i]
+∫ ∞
+0
+P[ ˜XB(t)= i|ϵB = t]P[ ˜WA(t)= j]gb(t)dt.
+The quantity P[ ˜XB(t)= i|ϵB = t] can be computed using an analogy with the M/M/∞ queue.
+The number of orders in the bid queue at the time when the bid order placed at time 0 has executed
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+15
+is simply the number of customers in an initially empty M/M/∞ queue with arrival rate λ and
+service rate θ, which has a Poisson distribution with mean given by (19). This remark leads to
+(??).
+The quantity P[ ˜WA(t)= j] is the probability that a pure death process with death rateμ+(k −
+1)θ(1) in state k ≥ 1 is in state j at time t, given it begins in statea. The inﬁnitesimal generator of
+this pure death process is given by (21). Thus, by Corollary II.3.5 of Asmussen (2003),P[ ˜WA(t)= j]
+is given by (20). □
+5. Numerical Results
+Our stochastic model allows one to compute various quantities of interest by simulating the evolu-
+tion of the order book and and by using the Laplace transform methods presented in §4, based on
+parameters μ, λ and θ estimated from the order ﬂow. In this section we compute these quantities
+for the example of Sky Perfect Communications and compare them to empirically observed values,
+in order to assess the precision of the description provided by our model.
+In §5.1, we compare empirically observed long-term behavior (e.g. unconditional properties) of
+the order book to simulations of the ﬁtted model. Although these quantities may not be particularly
+important for traders who are interested in trading in a short time scale, they indicate how well
+the model reproduces the average properties of the order book. In §5.2, we compare conditional
+probabilities of various events in our model to frequencies of the events in the data. We also compare
+results using the Laplace transform methods developed in §4 to our simulation results.
+5.1. Long term behavior
+Recent empirical studies on order books Bouchaud et al. (2002, 2008) have mainly focused onaver-
+age properties of the order book, which, in our context correspond to unconditional expectations of
+quantities under the stationary measure ofX: the steady state shape of the book and the volatility
+of the mid-price. The ergodicity of the Markov chainX, shown in Proposition 1, implies that such
+expectations E[f(X∞)] can be computed in the model by simulating the order book over a large
+horizon T and averaging f(X(t)) over the simulated path:
+1
+T
+∫ T
+0
+f(X(t))dt → E[f(X∞)] as T →∞ .
+5.1.1. Steady state shape of the book We simulate the order book over a long horizon
+(n =1 06 events) and observe the mean number of orders Qi at distances 1 ≤ i ≤ 30 ticks from the
+opposite best quote. The results are displayed in Figure 2. The steady state proﬁle of the order
+book describes the average market impact of trades Farmer et al. (2004), Bouchaud et al. (2008).
+Figure 2 shows that the average proﬁle of the order book displays a hump (in this case, at two
+ticks from the bid/ask), as observed in empirical studies Bouchaud et al. (2008). Note that this
+hump feature does not result from any ﬁne-tuning of model parameters or additional ingredients
+(such as correlation between order ﬂow and past price moves).
+5.1.2. V olatility Deﬁne the realized volatility of the asset over a day to be given by
+RVn =
+/radicaltp/radicalvertex/radicalvertex√
+n∑
+i=1
+(
+log
+(Pi+1
+Pi
+))2
+,
+where n is the number of quotes in a day and the pricesPi represent the mid-price of the stock. In
+the ﬁrst day of the sample, we compute a realized volatility of 0 .0219 after a total of 370 trades.
+After repeatedly simulating our model for 370 trades (using parameters λ, μ and θ estimated
+from the order book time series) we obtained a 95% conﬁdence interval for realized volatility of
+0.0228 ± 0.0003. Interestingly, this estimator yields the correct order of magnitude for realized
+volatility solely based on intensity parameters for the order ﬂow (λ,μ,θ ).
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+16
+0 5 10 15 20 25 30
+0.8
+1
+1.2
+1.4
+1.6
+1.8
+2
+Distance from opposite best quote in ticks
+Average number of orders
+ 
+ 
+Figure 2 Simulation of the steady state proﬁle of the order book: Sky Perfect Communications.
+5.2. Conditional distributions
+As discussed in the introduction, conditional distributions are the main quantities of interest for
+applications in high-frequency trading. A good description of conditional distributions of variables
+describing the order book give one the ability to predict their behavior in the short term, which is
+of obvious interest in optimal trade execution and the design of trading strategies.
+5.2.1. One-step transition probabilities In order to assess the model’s usefulness for short-
+term prediction of order book behavior, we compare one-step transition probabilities implied by
+our model to corresponding empirical frequencies. In particular, we consider the probability that
+the number of orders at a given price level increases given that it changes.
+Deﬁne Tm as the time of the mth event in the order book:
+T0 =0 ,T m+1 ≡ inf{t ≥ Tm|X(t) ⁄= X(Tm)}. (26)
+The probability that the number of orders at a distancei from the opposite best quote moves from
+n to n+ 1 at the next change is given by
+Pi(n) ≡ P[QA
+i (Tm+1)= n +1 | QA
+i (Tm)= n,QA
+i (Tm+1) ⁄= n,s(Tm)=1 ]=
+{ λ(1)
+λ(1)+μ+nθ(1) ,i =1 ,
+λ(i)
+λ(i)+nθ(i) ,i > 1.
+(27)
+To see how the above expression arises, consider the casei = 1. The next change inQA
+1 is an increase
+if an arrival of a limit order at price QA
+1 occurs before any of the limit orders at QA
+1 cancel or a
+market buy order occurs. But since an arrival of a limit order at price QA
+1 occurs with rate λ(1)
+and a cancellation or market buy order occurs at rate μ+nθ(1), the probability that an arrival of
+a limit order occurs ﬁrst is given by λ(1)/(λ(1) +μ+nθ(1)).
+Denoting empirical quantities with a hat, e.g. ˆQB
+i (t) is the empirically observed number of bid
+orders at a distance of i units from the ask price at time t, an estimator for the above probability
+is given by
+ˆPi(n) ≡
+ˆBup + ˆAup
+ˆBchange + ˆAchange
+,
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+17
+0 1 2 3 4 5 6 7
+0
+0.5
+1
+Queue size
+Probability of increase
+1 tick from opposite quote
+ 
+ 
+Empirical
+Model
+0 1 2 3 4 5 6 7
+0
+0.5
+1
+Queue size
+Probability of increase
+2 ticks from opposite quote
+ 
+ 
+Empirical
+Model
+0 1 2 3 4 5 6 7
+0
+0.5
+1
+Queue size
+Probability of increase
+3 ticks from opposite quote
+ 
+ 
+Empirical
+Model
+0 1 2 3 4 5 6 7
+0
+0.5
+1
+Queue size
+Probability of increase
+4 ticks from opposite quote
+ 
+ 
+Empirical
+Model
+0 1 2 3 4 5 6 7
+0
+0.5
+1
+Queue size
+Probability of increase
+5 ticks from opposite quote
+ 
+ 
+Empirical
+Model
+Figure 3 Probability of an increase in the number of orders at distancei from the opposite best quote in the next
+change, for i =1 ,..., 5.
+where
+ˆBup =
+⏐⏐⏐{m| ˆQB
+i ( ˆTm)= n, ˆQB
+i ( ˆTm+1) >n }
+⏐⏐⏐
+ˆAup =
+⏐⏐⏐{m| ˆQA
+i ( ˆTm)= n, ˆQA
+i ( ˆTm+1) >n }
+⏐⏐⏐
+ˆBchange =
+⏐⏐⏐{m| ˆQB
+i ( ˆTm)= n, ˆQB
+i ( ˆTm+1) ⁄= n}
+⏐⏐⏐
+ˆAchange =
+⏐⏐⏐{m| ˆQA
+i ( ˆTm)= n, ˆQA
+i ( ˆTm+1) ⁄= n}
+⏐⏐⏐
+In Figure 3, Pi(n)a n d ˆPi(n)f o r1 ≤ i ≤ 5 are shown for Sky Perfect Communications. We see that
+these probabilities are reasonably close in most cases, indicating that the short-term dynamics of
+the order book are well-described by the model.
+5.2.2. Direction of price moves This section and the next two are devoted to the com-
+putation of conditional probabilities using the Laplace transform methods described in §4. These
+computations require the numerical inversion of Laplace transforms. The inversions are performed
+by shifting the random variable X under study by a constant c such that P[X + c ≥ 0] ≈ 1, then
+inverting the corresponding one-sided Laplace transform using the methods proposed in Abate
+and Whitt (1992) and Abate and Whitt (1995). Whe n computing the probab ility of an increase
+in mid-price, one can ﬁnd a good shift c by using the fact that when a = b the probability of an
+increase in mid-price is .5. This shift c should also serve well for cases where a ⁄= b. Table 3 com-
+pares the empirical frequencies of an increase in mid-price to model-implied probabilities, given
+an initial conﬁguration of b orders at the bid price, a orders at the ask price and a spread of 1,
+for various values of a and b. We computed these quantities using Monte Carlo simulation (using
+30,000 replications) and the Laplace transform methods described in §4. The simulation results,
+reported as 95% conﬁdence intervals, agree with the Laplace transform computations and show
+that the probability of an increase in the mid-price is well captured by the model.
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+18
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .512
+ .304
+ .263
+ .242
+ .226
+2
+ .691
+ .502
+ .444
+ .376
+ .359
+3
+ .757
+ .601
+ .533
+ .472
+ .409
+4
+ .806
+ .672
+ .580
+ .529
+ .484
+5
+ .822
+ .731
+ .640
+ .714
+ .606
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .499 ± .006
+ .333 ± .005
+ .258 ± .005
+ .213 ± .005
+ .187 ± .005
+2
+ .663 ± .005
+ .495 ± .006
+ .411 ± .006
+ .346 ± .005
+ .307 ± .005
+3
+ .743 ± .006
+ .589 ± 006
+ .506 ± .006
+ .434 ± .006
+ .389 ± .006
+4
+ .788 ± .005
+ .652 ± .006
+ .564 ± .006
+ .503 ± .006
+ .452 ± .006
+5
+ .811 ± .004
+ .693 ± .005
+ .615 ± .006
+ .547 ± .006
+ .504 ± .006
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .500
+ .336
+ .259
+ .216
+ .188
+2
+ .664
+ .500
+ .407
+ .348
+ .307
+3
+ .741
+ .593
+ .500
+ .437
+ .391
+4
+ .784
+ .652
+ .563
+ .500
+ .452
+5
+ .812
+ .693
+ .609
+ .548
+ .500
+Table 3 Probability of an increase in mid-price: empirical frequencies (top), simulation results (95% conﬁdence
+intervals) (middle), and Laplace transform method results (bottom).
+5.2.3. Executing an order before the mid-price moves Table 4 gives probabilities com-
+puted using both simulation and our Laplace transform method for executing a bid order before a
+change in mid-price for various values of a and b and for S = 1. Since our data set does not allow
+us to track speciﬁc orders, empirical values for these quantities, as well as the quantities in§5.2.4,
+are not obtainable.
+5.2.4. Making the spread Table 5 gives probabilities computed using both simulation and
+our Laplace transform method for executing both a bid and an ask order at the best quotes
+before the mid-price changes. One interesting observation here is that for a ﬁxed value of a,a s b
+is increased, the probability of making the spread is not monotonic. Thus, for a ﬁxed number of
+orders at the ask price the probability of making the spread is maximized for a nontrivial optimal
+number of orders at the bid price.
+6. Conclusion
+We have proposed a stylized stochastic model describing the dynamics of a limit order book, where
+the occurrence of diﬀerent types of events –market orders, limit orders and cancellations– are
+described in terms of independent Poisson processes.
+The formulation of the model, which can be viewed as a queuing system, is entirely based on
+observable quantities and its parameters can be easily estimated from observations of the events in
+the order book. The model is simple enough to allow analytical computation of various conditional
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+19
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .498 ± .004
+ .642 ± .004
+ .709 ± .004
+ .748 ± .004
+ .779 ± .004
+2
+ .299 ± .004
+ .451 ± .004
+ .536 ± .004
+ .592 ± .004
+ .632 ± .004
+3
+ .204 ± .004
+ .335 ± .004
+ .422 ± .004
+ .484 ± .004
+ .532 ± .004
+4
+ .152 ± .003
+ .264 ± .004
+ .344 ± .004
+ .403 ± .004
+ .450 ± .004
+5
+ .117 ± .003
+ .213 ± .004
+ .291 ± .004
+ .342 ± .004
+ .394 ± .004
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .497
+ .641
+ .709
+ .749
+ .776
+2
+ .302
+ .449
+ .535
+ .591
+ .631
+3
+ .206
+ .336
+ .422
+ .483
+ .528
+4
+ .152
+ .263
+ .344
+ .404
+ .452
+5
+ .118
+ .213
+ .287
+ .346
+ .393
+Table 4 Probability of executing a bid order before a change in mid-price: simulation results (95% conﬁdence
+intervals) (top) and Laplace transform method results (bottom).
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .268 ± .004
+ .306 ± .004
+ .312 ± .004
+ .301 ± .004
+ .286 ± .004
+2
+ .306 ± .004
+ .384 ± .004
+ .406 ± .004
+ .411 ± .004
+ .401 ± .004
+3
+ .312 ± .004
+ .406 ± .004
+ .441 ± .004
+ .455 ± .004
+ .456 ± .004
+4
+ .301 ± .004
+ .411 ± .004
+ .455 ± .004
+ .473 ± .004
+ .485 ± .004
+5
+ .286 ± .004
+ .401 ± .004
+ .456 ± .004
+ .485 ± .004
+ .491 ± .004
+a
+b
+ 1
+ 2
+ 3
+ 4
+ 5
+1
+ .266
+ .308
+ .309
+ .300
+ .288
+2
+ .308
+ .386
+ .406
+ .406
+ .400
+3
+ .309
+ .406
+ .441
+ .452
+ .452
+4
+ .300
+ .406
+ .452
+ .471
+ .479
+5
+ .288
+ .400
+ .452
+ .479
+ .491
+Table 5 Probability of making the spread: simulation results (95% conﬁdence intervals) (top) and Laplace
+transform method results (bottom).
+probabilities of order book events via Laplace transform methods, yet rich enough to capture ade-
+quately the short-term behavior of the order book: conditional distributions of various quantities
+of interest show good agreement with the corresponding empirical distributions for parameters
+estimated from data sets from the Tokyo Stock Exchange. The ability of our model to compute
+conditional distributions is useful for short-term prediction and design of automated trading strate-
+gies. Finally, simulation results illustrate that our model also yields realistic features for long-term
+(steady state) average behavior of the order book proﬁle and of price volatility.
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+20
+One by-product of this study is to show how far a stochastic model can go in reproducing the
+dynamic properties of a limit order book without resorting to detailed behavioral assumptions
+about market participants or introducing unobservable parameters describing agent preferences,
+as in the market microstructure literature.
+This model can be extended in various ways to take into account a richer set of empirically
+observed properties Bouchaud et al. (2008). Correlation of the order ﬂow with recent price behavior
+can be modeled by introducing state-dependent intensities of order arrivals. The heterogeneity of
+order sizes, which appears to be an important ingredient, can be incorporated via a distribution of
+order sizes. Both of these features conserve the Markovian nature of the process. A more realistic
+distribution of inter-event times may also be introduced by modelling the event arrivals via renewal
+processes. It remains to be seen whether the analytical tractability of the model can be preserved
+when such ingredients are introduced. We look forward to exploring such extensions in a future
+work.
+Acknowledgments
+The authors thank Ning Cai, Alexander Cherny, Jim Gatheral, Zongjian Liu, Peter Randolph and Ward
+Whitt for useful discussions.
+References
+Abate, J., W. Whitt. 1992. The Fourier-series method for inverting transforms of probability distributions.
+Queueing Systems 10 5–88.
+Abate, J., W. Whitt. 1995. Numerical inversion of Lapl ace transforms of probability distributions. ORSA
+Journal on Computing 7(1) 36–43.
+Abate, J., W. Whitt. 1999. Computing Laplace transforms for numerical inversion via continued fractions.
+INFORMS Journal on Computing 11(4) 394–405.
+Alfonsi, A., A. Schied, A. Schulz. 2007. Optimal execution strategies in limit order books with general shape
+functions. Working paper.
+Asmussen, S. 2003. Applied Probability and Queues . Springer-Verlag.
+Bouchaud, J. P., D. Farmer, F. Lillo. 2008. How mar kets slowly digest changes in supply and demand.
+Th. Hens, K. Schenk-Hoppe, eds.,Handbook of Financial Markets: Dynamics and Evolution .A c a d e m i c
+Press.
+Bouchaud, Jean-Philippe, Marc M´ezard, Marc Potters. 2002. Statistical properties of stock order books:
+empirical results and models. Quantitative Finance 2 251–256.
+Bovier, A., J. ˘Cern´y, O. Hryniv. 2006. The opinion game: Stock price evolution from microscopic market
+modelling. Int. J. Theor. Appl. Finance 9 91–111.
+F a r m e r ,J .D o y n e ,L ´aszl´o Gillemot, Fabrizio Lillo, Szabolcs Mike, Anindya Sen. 2004. What really causes
+large price changes? Quantitative Finance 4 383–397.
+Foucault, T., O. Kadan, E. Kandel. 2005. Limit order book as a market for liquidity. Review of Financial
+Studies 18(4) 1171–1217.
+Holliﬁeld, B., R. A. Miller, P. Sandas. 2004. Empirical analysis of limit order markets. Review of Economic
+Studies 71(4) 1027–1063.
+Luckock, H. 2003. A steady-state model of the continuous double auction. Quantitative Finance 3 385–404.
+Maslov, S., M. Mills. 2001. Price ﬂuctuations from the order book perspective - empirical facts and a simple
+model. PHYSICA A 299 234.
+Obizhaeva, A., J. Wang. 2006. Optimal trading stra tegy and supply/demand dy namics. Working paper,
+MIT.
+Parlour, Ch. A. 1998. Price dynamics in limit order markets. Review of Financial Studies 11(4) 789–816.
+Rosu, I. forthcoming. A dynamic model of the limit order book. Review of Financial Studies .
+
+Cont, Stoikov and T alreja: A stochastic model for order book dynamics
+21
+Smith, E., J. D. Farmer, L. Gillemot, S. Krishnamurthy. 2003. Statistical theory o f the continuous double
+auction. Quantitative Finance 3(6) 481–514.
+Zovko, I., J. Doyne Farmer. 2002. The power of patience; A behavioral regularity in limit order placement.
+Quantitative Finance 2 387–392.
