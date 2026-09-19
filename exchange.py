@@ -1,7 +1,6 @@
 import datetime as dt
 import heapq
 import itertools
-from collections import deque
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Optional, Union
@@ -17,7 +16,7 @@ class Side(Enum):
 # agent -> exchange
 
 
-@dataclass
+@dataclass(slots=True)
 class LimitOrderMsg:
     agent_id: AgentId
     client_order_id: int
@@ -27,7 +26,7 @@ class LimitOrderMsg:
     post_only: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class MarketOrderMsg:
     agent_id: AgentId
     client_order_id: int
@@ -35,13 +34,13 @@ class MarketOrderMsg:
     size: float
 
 
-@dataclass
+@dataclass(slots=True)
 class CancelOrderMsg:
     agent_id: AgentId
     order_id: int
 
 
-@dataclass
+@dataclass(slots=True)
 class BookSnapshotRequestMsg:
     agent_id: AgentId
     depth: int = 10
@@ -50,19 +49,19 @@ class BookSnapshotRequestMsg:
 # exchange -> agent
 
 
-@dataclass
+@dataclass(slots=True)
 class OrderAcceptedMsg:
     client_order_id: int
     order_id: int
 
 
-@dataclass
+@dataclass(slots=True)
 class OrderRejectedMsg:
     client_order_id: int
     reason: str
 
 
-@dataclass
+@dataclass(slots=True)
 class FillMsg:
     order_id: int
     trade_id: int
@@ -72,13 +71,13 @@ class FillMsg:
     liquidity: str  # "maker" | "taker"
 
 
-@dataclass
+@dataclass(slots=True)
 class DoneMsg:
     order_id: int
     reason: str  # "filled" | "canceled" | "no_liquidity" | "self-trade"
 
 
-@dataclass
+@dataclass(slots=True)
 class BookSnapshotMsg:
     bids: list[tuple[float, float]]  # (price, total volume)
     asks: list[tuple[float, float]]
@@ -87,7 +86,7 @@ class BookSnapshotMsg:
 # internal order representation
 
 
-@dataclass
+@dataclass(slots=True)
 class MarketOrder:
     order_id: int
     agent_id: AgentId
@@ -96,7 +95,7 @@ class MarketOrder:
     time: dt.datetime
 
 
-@dataclass
+@dataclass(slots=True)
 class LimitOrder:
     order_id: int
     agent_id: AgentId
@@ -104,6 +103,14 @@ class LimitOrder:
     price: int
     size: int
     time: dt.datetime
+
+
+class PriceLevel:
+    __slots__ = ("total_size", "orders")
+
+    def __init__(self) -> None:
+        self.total_size: int = 0
+        self.orders: dict[int, LimitOrder] = {}
 
 
 # LOBSTER tape
@@ -116,7 +123,7 @@ class LobsterEventType(Enum):
     EXECUTION_VISIBLE = 4
 
 
-@dataclass
+@dataclass(slots=True)
 class LobsterEvent:
     time: dt.datetime
     event_type: LobsterEventType
@@ -149,8 +156,8 @@ class Exchange:
             )
         self._price_scale = round(price_scale)
 
-        self.bids: dict[int, deque[LimitOrder]] = {}
-        self.asks: dict[int, deque[LimitOrder]] = {}
+        self.bids: dict[int, PriceLevel] = {}
+        self.asks: dict[int, PriceLevel] = {}
         self._bid_heap: list[int] = []
         self._ask_heap: list[int] = []
         self.orders_by_id: dict[int, LimitOrder] = {}
@@ -243,10 +250,14 @@ class Exchange:
         if order is None or order.agent_id != msg.agent_id:
             self._route(msg.agent_id, OrderRejectedMsg(msg.order_id, "order not found"))
             return
+
         book = self.bids if order.side is Side.BUY else self.asks
-        book[order.price].remove(order)
-        if not book[order.price]:
+        level = book[order.price]
+        del level.orders[order.order_id]
+        level.total_size -= order.size
+        if not level.orders:
             del book[order.price]
+
         del self.orders_by_id[order.order_id]
         self._log(
             now,
@@ -264,6 +275,11 @@ class Exchange:
         bids = self._levels(Side.BUY, msg.depth)
         asks = self._levels(Side.SELL, msg.depth)
         self._route(msg.agent_id, BookSnapshotMsg(bids, asks))
+
+    def get_snapshot(self, depth: int = 10) -> BookSnapshotMsg:
+        bids = self._levels(Side.BUY, depth)
+        asks = self._levels(Side.SELL, depth)
+        return BookSnapshotMsg(bids, asks)
 
     # matching mechanism
 
@@ -284,18 +300,20 @@ class Exchange:
                 if not crosses:
                     break
 
-            queue = book[best_price]
-            while queue and incoming.size > 0:
-                resting = queue[0]
+            level = book[best_price]
+            orders = level.orders
+            while orders and incoming.size > 0:
+                resting = next(iter(orders.values()))
 
                 if resting.agent_id == incoming.agent_id:
                     # STP (decrement-and-cancel)
                     dec = min(resting.size, incoming.size)
                     resting.size -= dec
                     incoming.size -= dec
+                    level.total_size -= dec
                     direction = self._direction(resting.side)
                     if resting.size <= 0:
-                        queue.popleft()
+                        del orders[resting.order_id]
                         del self.orders_by_id[resting.order_id]
                         self._log(
                             now,
@@ -323,6 +341,7 @@ class Exchange:
                 trade_id = next(self._trade_seq)
                 resting.size -= trade_size
                 incoming.size -= trade_size
+                level.total_size -= trade_size
                 self._log(
                     now,
                     LobsterEventType.EXECUTION_VISIBLE,
@@ -356,21 +375,24 @@ class Exchange:
                     ),
                 )
                 if resting.size <= 0:
-                    queue.popleft()
+                    del orders[resting.order_id]
                     del self.orders_by_id[resting.order_id]
                     self._route(resting.agent_id, DoneMsg(resting.order_id, "filled"))
 
-            if not queue:
+            if not orders:
                 del book[best_price]
 
     # order maintainence
 
     def _add_resting_order(self, order: LimitOrder) -> None:
         book = self.bids if order.side is Side.BUY else self.asks
-        if order.price not in book:
-            book[order.price] = deque()
+        level = book.get(order.price)
+        if level is None:
+            level = PriceLevel()
+            book[order.price] = level
             self._push_price(order.side, order.price)
-        book[order.price].append(order)
+        level.orders[order.order_id] = order
+        level.total_size += order.size
         self.orders_by_id[order.order_id] = order
 
     def _push_price(self, side: Side, price: int) -> None:
@@ -382,7 +404,7 @@ class Exchange:
         book = self.bids if side is Side.BUY else self.asks
         while heap:
             price = -heap[0] if side is Side.BUY else heap[0]
-            if book.get(price):
+            if price in book:
                 return price
             heapq.heappop(heap)
         return None
@@ -395,9 +417,14 @@ class Exchange:
 
     def _levels(self, side: Side, depth: int) -> list[tuple[float, float]]:
         book = self.bids if side is Side.BUY else self.asks
-        prices = sorted(book, reverse=(side is Side.BUY))[:depth]
+        if not book:
+            return []
+        if side is Side.BUY:
+            prices = heapq.nlargest(depth, book.keys())
+        else:
+            prices = heapq.nsmallest(depth, book.keys())
         return [
-            (self._ticks_to_price(p), self._lots_to_size(sum(o.size for o in book[p])))
+            (self._ticks_to_price(p), self._lots_to_size(book[p].total_size))
             for p in prices
         ]
 
@@ -412,7 +439,7 @@ class Exchange:
         return ticks
 
     def _ticks_to_price(self, ticks: int) -> float:
-        return ticks * self.tick_size
+        return round(ticks * self.tick_size, 8)
 
     def _size_to_lots(self, size: Optional[float]) -> Optional[int]:
         if size is None or size <= 0:
