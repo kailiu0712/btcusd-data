@@ -79,8 +79,8 @@ class DoneMsg:
 
 @dataclass(slots=True)
 class BookSnapshotMsg:
-    bids: list[tuple[float, float]]  # (price, total volume)
-    asks: list[tuple[float, float]]
+    bids: list[tuple[int, int]]  # (price_tick, total_lots)
+    asks: list[tuple[int, int]]
 
 
 # internal order representation
@@ -415,18 +415,16 @@ class Exchange:
             return False
         return price >= opposite_best if side is Side.BUY else price <= opposite_best
 
-    def _levels(self, side: Side, depth: int) -> list[tuple[float, float]]:
+    def _levels(self, side: Side, depth: int) -> list[tuple[int, int]]:
         book = self.bids if side is Side.BUY else self.asks
         if not book:
             return []
-        if side is Side.BUY:
-            prices = heapq.nlargest(depth, book.keys())
-        else:
-            prices = heapq.nsmallest(depth, book.keys())
-        return [
-            (self._ticks_to_price(p), self._lots_to_size(book[p].total_size))
-            for p in prices
-        ]
+        prices = (
+            heapq.nlargest(depth, book.keys())
+            if side is Side.BUY
+            else heapq.nsmallest(depth, book.keys())
+        )
+        return [(p, book[p].total_size) for p in prices]
 
     # tick/lot <-> float
 
