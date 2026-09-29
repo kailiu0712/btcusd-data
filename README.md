@@ -28,3 +28,31 @@ uv run main.py # (optional) pass custom arguments (e.g., --seed 42)
 - Core Files: Please **do not** modify `exchange.py` or `kernel.py`, as they define the foundational simulation mechanics and matching engine.
 - Experiments: Avoid scattering standalone experimental scripts across the root directory. Use Jupyter notebooks for ad-hoc analysis and parameter exploration.
 - Git Hygiene: Please **do not** commit raw data files, simulation outputs, or any Jupyter Notebooks (`*.ipynb`). Ensure all exploratory notebooks remain strictly local.
+
+## TODO
+
+- Simulator Kernel
+    - [ ] Speed Improvement
+- Exchange
+    - [ ] Easy Orderbook View
+    - Tests
+        - [ ] Conformance Tests
+        - [ ] History Replay Tests
+    - Output Tapes
+        - [x] LOBSTER Message Tape
+        - [ ] LOBSTER Orderbook Snapshot Tape
+        - [ ] Liquidation Result Tape
+    - Testing Liquidation Agent
+        - [ ] Almgren-Chriss
+        - [ ] TWAP
+- Market Structure Design
+    - Baseline
+        - [x] Extended Santa Fe
+        - [ ] State-Dependent Santa Fe
+        - [ ] Hawkes Santa Fe
+- Documentation
+    - [ ] Component-Level Design
+    - [ ] Calibration Methodology
+    - [ ] Exchange Rules
+    - [ ] Market Structure Design
+    - [ ] Output Tape Schema
