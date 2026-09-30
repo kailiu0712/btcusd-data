@@ -1,0 +1,461 @@
+import datetime as dt
+from unittest.mock import MagicMock
+
+import pytest
+
+from exchange import (
+    BookSnapshotMsg,
+    BookSnapshotRequestMsg,
+    CancelOrderMsg,
+    DoneMsg,
+    Exchange,
+    FillMsg,
+    LimitOrderMsg,
+    LobsterEventType,
+    MarketOrderMsg,
+    OrderAcceptedMsg,
+    OrderRejectedMsg,
+    Side,
+)
+
+NOW = dt.datetime(2026, 1, 1, 9, 30)
+ALICE, BOB, CHARLIE = 1, 2, 3
+BUY, SELL = Side.BUY, Side.SELL
+
+
+def limit(agent, side, price, size, **kwargs):
+    return LimitOrderMsg(agent, 0, side, price, size, **kwargs)
+
+
+def market(agent, side, size):
+    return MarketOrderMsg(agent, 0, side, size)
+
+
+def send(ex, msg):
+    ex.kernel.send_message.reset_mock()
+    ex.on_message(NOW, msg)
+    return [call.args[1:] for call in ex.kernel.send_message.call_args_list]
+
+
+def msgs(out):
+    return [msg for _, msg in out]
+
+
+def fills(out):
+    return [
+        (agent, m.order_id, m.price, m.size, m.liquidity)
+        for agent, m in out
+        if isinstance(m, FillMsg)
+    ]
+
+
+def book(ex):
+    snap = ex.get_snapshot()
+    return snap.bids, snap.asks
+
+
+class TestPriority:
+    def test_better_price_matches_first(self, exchange):
+        send(exchange, limit(ALICE, SELL, 101, 5))
+        send(exchange, limit(BOB, SELL, 100, 5))
+
+        out = send(exchange, market(CHARLIE, BUY, 5))
+        assert fills(out) == [
+            (BOB, 2, 100, 5, "maker"),
+            (CHARLIE, 3, 100, 5, "taker"),
+        ]
+        assert book(exchange) == ([], [(101, 5)])
+
+    def test_fifo_within_price_level(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 3))
+        send(exchange, limit(BOB, SELL, 100, 3))
+
+        out = send(exchange, market(CHARLIE, BUY, 4))
+        assert fills(out) == [
+            (ALICE, 1, 100, 3, "maker"),
+            (CHARLIE, 3, 100, 3, "taker"),
+            (BOB, 2, 100, 1, "maker"),
+            (CHARLIE, 3, 100, 1, "taker"),
+        ]
+        assert 1 not in exchange.orders_by_id
+        assert exchange.orders_by_id[2].size == 2
+        assert book(exchange) == ([], [(100, 2)])
+
+    def test_partially_filled_order_keeps_queue_position(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        send(exchange, limit(BOB, SELL, 100, 5))
+
+        # Partially fill ALICE (3 lots left)
+        send(exchange, market(CHARLIE, BUY, 2))
+
+        out = send(exchange, market(CHARLIE, BUY, 4))
+        assert fills(out) == [
+            (ALICE, 1, 100, 3, "maker"),
+            (CHARLIE, 4, 100, 3, "taker"),
+            (BOB, 2, 100, 1, "maker"),
+            (CHARLIE, 4, 100, 1, "taker"),
+        ]
+
+
+class TestPartialFills:
+    def test_partial_fill_leaves_remainder_resting(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 10))
+        out = send(exchange, market(BOB, BUY, 4))
+
+        assert fills(out) == [
+            (ALICE, 1, 100, 4, "maker"),
+            (BOB, 2, 100, 4, "taker"),
+        ]
+        assert [m for m in msgs(out) if isinstance(m, DoneMsg)] == [
+            DoneMsg(2, "filled")
+        ]
+        assert exchange.orders_by_id[1].size == 6
+        assert book(exchange) == ([], [(100, 6)])
+
+        event = exchange.tape[-1]
+        assert (
+            event.event_type,
+            event.order_id,
+            event.size,
+            event.price,
+            event.direction,
+        ) == (
+            LobsterEventType.EXECUTION_VISIBLE,
+            1,
+            4,
+            1_000_000,
+            -1,
+        )
+
+        out = send(exchange, market(BOB, BUY, 6))
+        assert [m for m in msgs(out) if isinstance(m, DoneMsg)] == [
+            DoneMsg(1, "filled"),
+            DoneMsg(3, "filled"),
+        ]
+        assert book(exchange) == ([], [])
+        assert exchange.orders_by_id == {}
+
+
+class TestPriceLevels:
+    def test_market_buy_walks_asks_upward(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 3))
+        send(exchange, limit(ALICE, SELL, 101, 3))
+        send(exchange, limit(ALICE, SELL, 102, 3))
+
+        out = send(exchange, market(BOB, BUY, 7))
+        assert fills(out) == [
+            (ALICE, 1, 100, 3, "maker"),
+            (BOB, 4, 100, 3, "taker"),
+            (ALICE, 2, 101, 3, "maker"),
+            (BOB, 4, 101, 3, "taker"),
+            (ALICE, 3, 102, 1, "maker"),
+            (BOB, 4, 102, 1, "taker"),
+        ]
+        assert book(exchange) == ([], [(102, 2)])
+
+    def test_market_sell_walks_bids_downward(self, exchange):
+        send(exchange, limit(ALICE, BUY, 99, 3))
+        send(exchange, limit(BOB, BUY, 100, 3))
+
+        out = send(exchange, market(CHARLIE, SELL, 4))
+        assert fills(out) == [
+            (BOB, 2, 100, 3, "maker"),
+            (CHARLIE, 3, 100, 3, "taker"),
+            (ALICE, 1, 99, 1, "maker"),
+            (CHARLIE, 3, 99, 1, "taker"),
+        ]
+        assert book(exchange) == ([(99, 2)], [])
+
+
+class TestMarketableLimits:
+    def test_marketable_limit_fills_at_resting_prices(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        send(exchange, limit(ALICE, SELL, 101, 5))
+
+        out = send(exchange, limit(BOB, BUY, 101, 8))
+        assert fills(out) == [
+            (ALICE, 1, 100, 5, "maker"),
+            (BOB, 3, 100, 5, "taker"),
+            (ALICE, 2, 101, 3, "maker"),
+            (BOB, 3, 101, 3, "taker"),
+        ]
+        assert DoneMsg(3, "filled") in msgs(out)
+        assert 3 not in exchange.orders_by_id
+        assert book(exchange) == ([], [(101, 2)])
+
+    def test_marketable_limit_remainder_rests_at_limit_price(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 4))
+        out = send(exchange, limit(BOB, BUY, 100, 10))
+
+        assert fills(out) == [
+            (ALICE, 1, 100, 4, "maker"),
+            (BOB, 2, 100, 4, "taker"),
+        ]
+        assert not any(isinstance(m, DoneMsg) and m.order_id == 2 for m in msgs(out))
+        assert exchange.orders_by_id[2].size == 6
+        assert book(exchange) == ([(100, 6)], [])
+
+        event = exchange.tape[-1]
+        assert (
+            event.event_type,
+            event.order_id,
+            event.size,
+            event.price,
+            event.direction,
+        ) == (
+            LobsterEventType.SUBMISSION,
+            2,
+            6,
+            1_000_000,
+            1,
+        )
+
+    def test_marketable_limit_stops_at_its_limit_price(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        send(exchange, limit(ALICE, SELL, 102, 5))
+
+        out = send(exchange, limit(BOB, BUY, 101, 10))
+        assert fills(out) == [
+            (ALICE, 1, 100, 5, "maker"),
+            (BOB, 3, 100, 5, "taker"),
+        ]
+        assert book(exchange) == ([(101, 5)], [(102, 5)])
+
+    def test_marketable_limit_sell_side(self, exchange):
+        send(exchange, limit(ALICE, BUY, 100, 5))
+        out = send(exchange, limit(BOB, SELL, 100, 3))
+
+        assert fills(out) == [
+            (ALICE, 1, 100, 3, "maker"),
+            (BOB, 2, 100, 3, "taker"),
+        ]
+        assert book(exchange) == ([(100, 2)], [])
+
+    def test_limit_one_tick_away_does_not_cross(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        out = send(exchange, limit(BOB, BUY, 99, 5))
+
+        assert fills(out) == []
+        assert book(exchange) == ([(99, 5)], [(100, 5)])
+
+
+class TestCancellations:
+    def test_cancel_resting_order(self, exchange):
+        send(exchange, limit(ALICE, BUY, 100, 5))
+        assert send(exchange, CancelOrderMsg(ALICE, 1)) == [
+            (ALICE, DoneMsg(1, "canceled"))
+        ]
+        assert book(exchange) == ([], [])
+        assert exchange.orders_by_id == {}
+
+        event = exchange.tape[-1]
+        assert (event.event_type, event.order_id, event.size) == (
+            LobsterEventType.DELETION,
+            1,
+            5,
+        )
+
+        # Duplicate cancel rejected
+        out = send(exchange, CancelOrderMsg(ALICE, 1))
+        assert isinstance(out[0][1], OrderRejectedMsg)
+
+        # Ensure no ghost prices remain
+        out = send(exchange, market(BOB, SELL, 1))
+        assert fills(out) == []
+        assert DoneMsg(2, "no_liquidity") in msgs(out)
+
+    def test_cancel_preserves_queue_for_remaining_orders(self, exchange):
+        send(exchange, limit(ALICE, BUY, 100, 3))
+        send(exchange, limit(BOB, BUY, 100, 4))
+        send(exchange, CancelOrderMsg(ALICE, 1))
+
+        assert book(exchange) == ([(100, 4)], [])
+
+        out = send(exchange, market(CHARLIE, SELL, 4))
+        assert fills(out) == [
+            (BOB, 2, 100, 4, "maker"),
+            (CHARLIE, 3, 100, 4, "taker"),
+        ]
+
+    def test_cancel_partially_filled_order(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 10))
+        send(exchange, market(BOB, BUY, 4))
+
+        assert send(exchange, CancelOrderMsg(ALICE, 1)) == [
+            (ALICE, DoneMsg(1, "canceled"))
+        ]
+        assert exchange.tape[-1].event_type == LobsterEventType.DELETION
+        assert exchange.tape[-1].size == 6
+        assert book(exchange) == ([], [])
+
+    def test_cancel_rejected_for_invalid_order_states(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        send(exchange, market(BOB, BUY, 5))
+        send(exchange, limit(ALICE, BUY, 90, 5))
+
+        test_cases = [
+            (ALICE, 99),  # Non-existent
+            (BOB, 3),  # Other trader's order
+            (ALICE, 1),  # Already filled
+        ]
+        for agent, order_id in test_cases:
+            out = send(exchange, CancelOrderMsg(agent, order_id))
+            assert len(out) == 1
+            assert out[0][0] == agent
+            assert isinstance(out[0][1], OrderRejectedMsg)
+            assert out[0][1].reason == "order not found"
+
+        assert book(exchange) == ([(90, 5)], [])
+
+
+class TestGridAndValidation:
+    @pytest.mark.parametrize(
+        "price,size",
+        [(100.5, 5), (100, 2.5), (0, 5), (-1, 5), (100, 0), (100, -1)],
+    )
+    def test_invalid_price_or_size_rejected_cleanly(self, exchange, price, size):
+        out = send(exchange, limit(ALICE, BUY, price, size))
+        assert out == [(ALICE, OrderRejectedMsg(0, "invalid price/size increment"))]
+        assert book(exchange) == ([], [])
+        assert exchange.orders_by_id == {}
+        assert exchange.tape == []
+
+        # Failed order should not consume sequence IDs
+        assert send(exchange, limit(ALICE, BUY, 100, 5))[0] == (
+            ALICE,
+            OrderAcceptedMsg(0, 1),
+        )
+
+    def test_fractional_tick_and_lot_grid(self):
+        ex = Exchange(0, MagicMock(), tick_size=0.01, lot_size=0.001)
+
+        accepted = send(ex, limit(ALICE, BUY, 100.01, 0.001))[0][1]
+        assert isinstance(accepted, OrderAcceptedMsg)
+
+        for price, size in [(100.005, 0.001), (100.01, 0.0005)]:
+            rejected = send(ex, limit(ALICE, BUY, price, size))[0][1]
+            assert isinstance(rejected, OrderRejectedMsg)
+
+        assert book(ex) == ([(10001, 1)], [])
+        assert ex.tape[-1].price == 10001 * 100
+
+    def test_tick_size_must_fit_lobster_fixed_point(self):
+        with pytest.raises(ValueError):
+            Exchange(0, MagicMock(), tick_size=1e-5)
+
+
+class TestEmptyBookAndSnapshots:
+    @pytest.mark.parametrize("side", [BUY, SELL])
+    def test_market_order_on_empty_book(self, exchange, side):
+        out = send(exchange, market(ALICE, side, 5))
+        assert out == [
+            (ALICE, OrderAcceptedMsg(0, 1)),
+            (ALICE, DoneMsg(1, "no_liquidity")),
+        ]
+        assert book(exchange) == ([], [])
+        assert exchange.tape == []
+
+    def test_market_order_exceeding_liquidity_does_not_rest(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 3))
+        out = send(exchange, market(BOB, BUY, 5))
+
+        assert fills(out) == [(ALICE, 1, 100, 3, "maker"), (BOB, 2, 100, 3, "taker")]
+        assert DoneMsg(2, "no_liquidity") in msgs(out)
+        assert book(exchange) == ([], [])
+
+    def test_empty_book_snapshot(self, exchange):
+        assert send(exchange, BookSnapshotRequestMsg(ALICE)) == [
+            (ALICE, BookSnapshotMsg([], []))
+        ]
+
+        out = send(exchange, limit(ALICE, BUY, 100, 5, post_only=True))
+        assert out == [(ALICE, OrderAcceptedMsg(0, 1))]
+        assert book(exchange) == ([(100, 5)], [])
+
+    def test_snapshot_aggregation_and_depth_limit(self, exchange):
+        for p in (99, 101, 100):
+            send(exchange, limit(ALICE, BUY, p, 1))
+        send(exchange, limit(CHARLIE, BUY, 101, 2))
+
+        for p in (104, 102, 103):
+            send(exchange, limit(BOB, SELL, p, 2))
+
+        snap = send(exchange, BookSnapshotRequestMsg(CHARLIE, depth=2))[0][1]
+        assert snap.bids == [(101, 3), (100, 1)]
+        assert snap.asks == [(102, 2), (103, 2)]
+
+
+class TestPostOnly:
+    @pytest.mark.parametrize(
+        "side,price,crosses",
+        [
+            (BUY, 101, True),
+            (BUY, 102, True),
+            (BUY, 100, False),
+            (SELL, 99, True),
+            (SELL, 98, True),
+            (SELL, 100, False),
+        ],
+    )
+    def test_post_only_order_crossing_logic(self, exchange, side, price, crosses):
+        send(exchange, limit(ALICE, BUY, 99, 5))
+        send(exchange, limit(ALICE, SELL, 101, 5))
+        tape_len = len(exchange.tape)
+
+        out = send(exchange, limit(BOB, side, price, 5, post_only=True))
+        if crosses:
+            assert out == [
+                (BOB, OrderRejectedMsg(0, "post_only order would cross the book"))
+            ]
+            assert len(exchange.tape) == tape_len
+            assert 3 not in exchange.orders_by_id
+            assert book(exchange) == ([(99, 5)], [(101, 5)])
+        else:
+            assert out == [(BOB, OrderAcceptedMsg(0, 3))]
+            assert exchange.orders_by_id[3].price == price
+
+
+class TestSelfTradePrevention:
+    def test_self_trade_full_removes_resting_order(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        out = send(exchange, limit(ALICE, BUY, 100, 5))
+
+        assert fills(out) == []
+        assert DoneMsg(1, "self-trade") in msgs(out)
+        assert book(exchange) == ([], [])
+        assert [e.event_type for e in exchange.tape] == [
+            LobsterEventType.SUBMISSION,
+            LobsterEventType.DELETION,
+        ]
+
+    def test_self_trade_partial_reduces_resting_order(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 5))
+        out = send(exchange, market(ALICE, BUY, 3))
+
+        assert fills(out) == []
+        assert not any(isinstance(m, DoneMsg) and m.order_id == 1 for m in msgs(out))
+        assert exchange.orders_by_id[1].size == 2
+        assert book(exchange) == ([], [(100, 2)])
+        assert exchange.tape[-1].event_type == LobsterEventType.PARTIAL_CANCEL
+
+    def test_self_trade_then_trades_with_queue_behind(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 2))
+        send(exchange, limit(BOB, SELL, 100, 3))
+
+        # ALICE crosses 4: 2 cancels against self, remaining 2 fills against BOB
+        out = send(exchange, market(ALICE, BUY, 4))
+
+        assert fills(out) == [
+            (BOB, 2, 100, 2, "maker"),
+            (ALICE, 3, 100, 2, "taker"),
+        ]
+        assert DoneMsg(1, "self-trade") in msgs(out)
+        assert book(exchange) == ([], [(100, 1)])
+
+    def test_self_trade_remainder_rests(self, exchange):
+        send(exchange, limit(ALICE, SELL, 100, 2))
+        out = send(exchange, limit(ALICE, BUY, 100, 5))
+
+        assert fills(out) == []
+        assert book(exchange) == ([(100, 3)], [])
+        assert exchange.orders_by_id[2].size == 3

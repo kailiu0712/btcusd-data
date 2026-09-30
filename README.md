@@ -36,7 +36,7 @@ uv run main.py # (optional) pass custom arguments (e.g., --seed 42)
 - Exchange
     - [ ] Easy Orderbook View
     - Tests
-        - [ ] Conformance Tests
+        - [x] Conformance Tests
         - [ ] History Replay Tests
     - Output Tapes
         - [x] LOBSTER Message Tape
