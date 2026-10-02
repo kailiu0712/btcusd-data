@@ -142,10 +142,10 @@ increment tolerance.
 Price-time priority, maker-price fills, walks levels, decrement-and-cancel
 STP. Pseudocode in `docs/pseudocode_and_flowcharts.md` §2. Verified by 39
 conformance tests (`tests/test_exchange.py`, `tests/test_determinism.py`)
-and, against real data, by the Kraken replay in taker mode: 98.9 % of
-historical sweeps reproduced at the same prices, 100 % at the same
-quantity, 99.7 % of the maker orders Kraken filled are the ones the engine
-fills (`docs/historical_validation.md`).
+and, against real data, by the Kraken replay in taker mode on a full
+day (2026-08-04): 99.8 % of historical sweeps reproduced at the same prices,
+100 % at the same quantity, 99.2 % of the maker orders Kraken filled are the
+ones the engine fills (`docs/historical_validation.md`).
 
 ### 3b. Order book — `Exchange.bids / asks / heaps`
 
@@ -153,7 +153,7 @@ fills (`docs/historical_validation.md`).
 when a level empties, `O(k log n)` for a depth-`k` snapshot
 (`heapq.nlargest`). Memory is one `LimitOrder` (slots) per resting order.
 The replay holds a full Kraken SOL/USD window (≈ 600 orders, 100 levels per
-side) and processes 480 k events in 17 s.
+side) and processes a 3 M-event day in about 60 s.
 
 ---
 
