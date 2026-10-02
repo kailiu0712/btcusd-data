@@ -61,7 +61,9 @@ class ValueTrader:
         wake_up_freq: dt.timedelta = dt.timedelta(seconds=2),
         obs_noise_std: float = 0.3,
         order_size: float = 1.0,
+        tick_size: float = 0.01,
     ):
+        self.tick_size = tick_size
         self.my_id = my_id
         self.exchange_id = exchange_id
         self.oracle = oracle
@@ -94,8 +96,9 @@ class ValueTrader:
         fundamental = self.oracle.value_at(current_time)
         belief = fundamental + float(self.rng.normal(0, self.obs_noise_std))
 
-        best_ask = msg.asks[0][0] if msg.asks else None
-        best_bid = msg.bids[0][0] if msg.bids else None
+        # snapshot prices are in ticks (exchange >= 7d93b85); convert to USD
+        best_ask = msg.asks[0][0] * self.tick_size if msg.asks else None
+        best_bid = msg.bids[0][0] * self.tick_size if msg.bids else None
         order_id = self.my_id * 1_000_000 + next(self._order_seq)
 
         if best_ask is not None and belief > best_ask:
