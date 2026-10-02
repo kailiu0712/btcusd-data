@@ -24,11 +24,17 @@ Feed semantics learned from the data (see docs/historical_validation.md)
 * A 'snapshot' block is the full book restricted to the top 100 price
   levels per side.  A new block arrives every 1-4 minutes; it is a hard
   re-sync point.
-* The collector reconnects before every snapshot.  In the 2026-07-04 file
-  the book channel is silent for 30-110 s before each snapshot, so the
-  snapshot cannot be reproduced from the events; ``gap_s`` on each
-  checkpoint records this and the report separates clean snapshots
-  (gap <= 1 s) from the rest.
+* A snapshot follows a collector reconnect, and the book channel is silent
+  while it reconnects: 2.6-4.3 s on 2026-08-04 (3 reconnects in 24 h) but
+  30-117 s on 2026-07-04 (168 reconnects, the first collection run).
+  ``gap_s`` on each checkpoint records this and the report separates clean
+  snapshots (gap <= 1 s) from the rest.
+* Kraken does not send a delete when an order leaves the 100-level window,
+  so a reconstructed book holds deeper orders than the next snapshot;
+  snapshot comparisons are restricted to the snapshot's price range.
+* A day file is cut at midnight, so it starts mid-session without a
+  snapshot (2026-08-04: first snapshot at 09:10).  Events before the first
+  snapshot are skipped by default (``wait_for_snapshot``).
 * Orders that enter the 100-level window are sent as 'add' with their
   original event_timestamp; orders that leave it are sent as 'delete'.
   So an order id can be added more than once during a day and that is
@@ -67,6 +73,7 @@ class DayTable:
     block: np.ndarray  # int32, snapshot block number for snapshot rows, -1 otherwise
     symbol: str
     path: str
+    n_dup_trades: int = 0  # trade rows dropped as re-delivered duplicates (same trade_id)
 
 
 def load_day(path: str | Path, limit: int | None = None) -> DayTable:
@@ -84,6 +91,13 @@ def from_dataframe(df: pd.DataFrame, path: str = "<memory>") -> DayTable:
     # receive order; exchange time puts a trade next to the maker events it
     # caused (same microsecond) and a snapshot next to the book events around it.
     df = df.sort_values("received_at_ns", kind="stable")
+    # Kraken's trade channel re-sends its recent trades on every (re)subscribe,
+    # so a reconnecting collector records some trades twice (250 of 13,486 on
+    # 2026-08-04, median 3.5 min apart).  Keep the first copy of each trade_id.
+    is_trade = (df["event_type"].astype(str) == "trade").to_numpy()
+    dup = is_trade & df["trade_id"].duplicated(keep="first").to_numpy()
+    n_dup_trades = int(dup.sum())
+    df = df[~dup]
     df["_ens"] = _to_ns(df["exchange_timestamp"])
     # Within one exchange timestamp Kraken publishes the resting remainder of a
     # marketable order ('add') BEFORE the maker it consumed ('delete'/'modify'),
@@ -108,6 +122,7 @@ def from_dataframe(df: pd.DataFrame, path: str = "<memory>") -> DayTable:
         block[snap] = codes
 
     return DayTable(
+        n_dup_trades=n_dup_trades,
         n=len(df),
         etype=etype,
         side=side,
@@ -133,7 +148,7 @@ def feed_order_stats(t: DayTable) -> dict:
     """Ordering diagnostics: backwards timestamps and channel lag."""
     book = np.isin(t.etype, (ADD, MODIFY, DELETE))
     trade = t.etype == TRADE
-    out = {}
+    out = {"trade_duplicates_dropped": t.n_dup_trades}
     for name, mask in (("book", book), ("trade", trade)):
         ts = t.exch_ns[mask]
         out[f"{name}_rows"] = int(mask.sum())

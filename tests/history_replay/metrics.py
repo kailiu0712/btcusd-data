@@ -11,7 +11,9 @@ depth error by level        for level k = 1..N on each side: mean absolute
                             share of checkpoints where the level's *price*
                             agrees
 snapshot mismatch rate      (orders only in one book + orders with a
-                            different price/qty) / orders in the reference
+                            different price/qty) / orders in the reference,
+                            restricted to the snapshot's 100-level window
+                            (Kraken sends no delete for orders leaving it)
 trade price agreement       mirror: share of historical trades whose price
                             equals the exchange's best opposite quote;
                             taker: share of trade groups whose fill price set
@@ -175,6 +177,7 @@ def to_markdown(s: dict) -> str:
         L.append("| | book channel | trade channel |\n|---|---|---|")
         L.append(f"| rows | {f.get('book_rows', 0):,} | {f.get('trade_rows', 0):,} |")
         L.append(f"| out-of-order timestamps | {f.get('book_out_of_order', 0)} | {f.get('trade_out_of_order', 0)} |")
+        L.append(f"| duplicate rows dropped (re-sent on resubscribe) | | {f.get('trade_duplicates_dropped', 0)} |")
         L.append(f"| collector lag p50 / p99 | {_num(f.get('book_lag_s_p50'), 2)} s / {_num(f.get('book_lag_s_p99'), 2)} s | |\n")
 
     def quote_table(title, d):
@@ -253,8 +256,12 @@ def to_markdown(s: dict) -> str:
              "`rejected_increment` = price/qty off the tick/lot grid; `*_unknown` = modify/delete for an id we never saw "
              "(outside the 100-level window when placed); `add_duplicate` = identical add for a live id; "
              "`add_replace` = add for a live id at a new price/qty; `modify_as_cancel_replace` = the exchange has no amend; "
-             "`skipped_maker_event` = taker mode, the exchange's own match replaced this book event; "
-             "`trade_unmatched` = no maker event found for the trade in the book channel.")
+             "`skipped_maker_event` = taker mode, the exchange's own match already produced this book event; "
+             "`reconciled_cancel` / `reconciled_replace` = taker mode, the engine filled a different order than Kraken did, "
+             "so the maker's post-trade state from the feed was enforced; "
+             "`trade_unmatched` = no maker event found for the trade in the book channel; "
+             "`before_first_snapshot` = events skipped because no snapshot had defined the book yet; "
+             "`requeued_for_priority` = younger orders re-submitted behind an older order that re-entered the window.")
     return "\n".join(L) + "\n"
 
 
