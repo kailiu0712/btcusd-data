@@ -218,3 +218,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# CALM: raw market data and replay/simulation outputs are never committed
+# (the one fixture day under tests/fixtures/ is tracked with git LFS)
+data/
+reports/
+*_tape.csv
+run_log.csv
