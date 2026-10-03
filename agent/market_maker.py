@@ -94,12 +94,14 @@ class MarketMaker:
             }
 
     def _requote(self, snapshot: BookSnapshotMsg) -> None:
+        # snapshot prices are in ticks (exchange >= 7d93b85); convert to USD
+        t = self.tick_size
         if snapshot.bids and snapshot.asks:
-            mid = (snapshot.bids[0][0] + snapshot.asks[0][0]) / 2
+            mid = (snapshot.bids[0][0] + snapshot.asks[0][0]) / 2 * t
         elif snapshot.bids:
-            mid = snapshot.bids[0][0]
+            mid = snapshot.bids[0][0] * t
         elif snapshot.asks:
-            mid = snapshot.asks[0][0]
+            mid = snapshot.asks[0][0] * t
         else:
             mid = self.last_mid
         self.last_mid = mid
