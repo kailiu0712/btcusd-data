@@ -1,45 +1,27 @@
-"""History replay tests (sponsor item B: historical data validation).
+"""History replay tests (docs/historical_validation.md).
 
-Part 1 - synthetic feeds: each test builds a tiny Kraken-style event table in
-memory, replays it through the real Exchange and checks the comparison
-machinery itself.  If the feed is self-consistent the exchange must agree
-with the reference book exactly, and in taker mode the exchange must
-reproduce the feed's trades.
+Part 1 - synthetic feeds: tiny Kraken-style event tables replayed through the
+real Exchange.  A self-consistent feed must leave the exchange in the same
+state as the reference book, and in taker mode the exchange must reproduce
+the feed's trades.
 
-Part 2 - real data: tests/fixtures/kraken_l3/SOL_USD_2026-08-04_1715-1850.parquet
-(git LFS, 9.6 MB, 271k events, 95 minutes with two snapshot blocks) is
-replayed in both modes and the headline numbers from
-docs/historical_validation.md are asserted.  Skipped when the fixture has
-not been pulled (`git lfs pull`) or pyarrow is missing.
+Part 2 - real data: the 95-minute fixture (git LFS) is replayed in both modes
+and the headline numbers of the document are asserted.  Skipped when the
+fixture has not been pulled (`git lfs pull`) or pyarrow is missing.
 """
 
-import sys
+import importlib.util
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+from tests.history_replay.kraken_l3 import feed_order_stats, from_dataframe, load_day
+from tests.history_replay.metrics import summarize, to_markdown
+from tests.history_replay.refbook import RefBook
+from tests.history_replay.replay import group_trades, run_replay
 
-from tests.history_replay.kraken_l3 import feed_order_stats, from_dataframe, load_day  # noqa: E402
-from tests.history_replay.metrics import summarize, to_markdown  # noqa: E402
-from tests.history_replay.refbook import RefBook  # noqa: E402
-from tests.history_replay.replay import group_trades, run_replay  # noqa: E402
-
-FIXTURE = ROOT / "tests" / "fixtures" / "kraken_l3" / "SOL_USD_2026-08-04_1715-1850.parquet"
-
-
-def _fixture_available() -> bool:
-    if not FIXTURE.exists() or FIXTURE.stat().st_size < 1_000_000:
-        return False  # missing, or still a git-lfs pointer file
-    try:
-        import pyarrow  # noqa: F401
-    except ImportError:
-        return False
-    return True
+FIXTURE = Path(__file__).parent / "fixtures" / "kraken_l3" / "SOL_USD_2026-08-04_1715-1850.parquet"
 
 T0 = pd.Timestamp("2026-07-04 17:00:00", tz="UTC").value  # ns
 
@@ -87,7 +69,7 @@ def test_mirror_mode_exchange_tracks_reference_exactly():
         (4_000, "add", "sell", 81.05, 1.0, "A4", None),
         (2_000_000, "add", "buy", 80.90, 1.0, "B4", None),  # 2 s later: forces a sample
     ])
-    res = run_replay(t, mode="mirror", sample_s=1.0)
+    res = run_replay(t)
     s = summarize(res)
     q = s["exchange_vs_refbook_1s"]
     assert q["n"] >= 1
@@ -136,7 +118,7 @@ def test_taker_mode_reproduces_fills_and_makers():
         (1_002, "modify", "sell", 81.03, 6.0, "A3", None),
         (2_000_000, "add", "buy", 80.90, 1.0, "B4", None),
     ])
-    res = run_replay(t, mode="taker", sample_s=1.0)
+    res = run_replay(t, mode="taker")
     chk = [c for c in res.trade_checks if not c.unmatched]
     assert len(chk) == 1
     c = chk[0]
@@ -157,22 +139,22 @@ def test_snapshot_checkpoint_measures_drift_and_resyncs():
         (60_000_000, "snapshot", "sell", 81.02, 6.0, "A5", None),
         (61_000_000, "add", "buy", 80.95, 1.0, "B7", None),
     ])
-    res = run_replay(t, mode="mirror")
+    res = run_replay(t)
     cps = [c for c in res.checkpoints if c.kind == "snapshot" and c.who == "exchange"]
-    assert len(cps) == 1
+    assert len(cps) == 1 and res.n_snapshots == 2
     c = cps[0]
     assert c.best_bid_a == 8101 and c.best_bid_b == 8100  # drift seen
     assert c.gap_s == pytest.approx(60.0 - 0.001, abs=1e-6)
-    # after resync the exchange holds exactly the second snapshot
-    assert res.n_snapshots == 2
 
 
 # ---------------------------------------------------------------------------
 # Part 2: the recorded Kraken day
 
 
-real_day = pytest.mark.skipif(not _fixture_available(),
-                              reason="LFS fixture not pulled (git lfs pull) or pyarrow missing")
+real_day = pytest.mark.skipif(
+    # a missing or un-pulled fixture is absent or a tiny git-lfs pointer file
+    not (FIXTURE.exists() and FIXTURE.stat().st_size > 1_000_000 and importlib.util.find_spec("pyarrow")),
+    reason="LFS fixture not pulled (git lfs pull) or pyarrow missing")
 
 
 @pytest.fixture(scope="module")
@@ -190,7 +172,7 @@ def test_real_day_feed_is_ordered(day):
 
 @real_day
 def test_real_day_mirror_mode_exchange_equals_reference(day):
-    res = run_replay(day, mode="mirror", sample_s=1.0)
+    res = run_replay(day)
     s = summarize(res)
     q = s["exchange_vs_refbook_1s"]
     assert q["n"] > 5_000
@@ -207,7 +189,7 @@ def test_real_day_mirror_mode_exchange_equals_reference(day):
 
 @real_day
 def test_real_day_taker_mode_reproduces_kraken_fills(day):
-    res = run_replay(day, mode="taker", sample_s=1.0)
+    res = run_replay(day, mode="taker")
     s = summarize(res)
     tr = s["trades"]
     assert tr["groups_executed"] > 700

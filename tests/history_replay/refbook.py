@@ -84,10 +84,7 @@ class RefBook:
             return "zero"
         book = self.bids if cur.side > 0 else self.asks
         book[cur.price] += q - cur.qty
-        if q > cur.qty:
-            self.counts["modify_up"] += 1
-        else:
-            self.counts["modify_down"] += 1
+        self.counts["modify"] += 1
         cur.qty = q
         return "modify"
 

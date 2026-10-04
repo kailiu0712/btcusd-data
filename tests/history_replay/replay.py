@@ -36,6 +36,7 @@ rejection) keeps the exchange from inventing a trade that never happened.
 from __future__ import annotations
 
 import datetime as dt
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Optional
@@ -62,6 +63,7 @@ TAKER_ID = 2  # synthetic market orders in taker mode
 
 _EPOCH = dt.datetime(1970, 1, 1)
 STALE_NS = 2_000_000_000  # a trade more than 2 s after the last book event sits in a feed gap
+DEPTH = 10  # price levels per side compared against the reference / snapshot
 
 
 def ns_to_dt(ns: int) -> dt.datetime:
@@ -105,12 +107,16 @@ class ExchangeMirror:
 
     def __init__(self, tick: float, lot: float):
         self.tick, self.lot = tick, lot
-        self.kernel = CaptureKernel()
-        self.ex = Exchange(EXCHANGE_ID, self.kernel, tick_size=tick, lot_size=lot)
         self.k2x: dict[str, int] = {}  # kraken id -> exchange order id
         self.x2k: dict[int, str] = {}
         self.counts: Counter = Counter()
         self._cid = 0
+        self._new_exchange()
+
+    def _new_exchange(self) -> None:
+        # book_levels=None: no LOBSTER orderbook rows, the reference book already covers it
+        self.kernel = CaptureKernel()
+        self.ex = Exchange(EXCHANGE_ID, self.kernel, tick_size=self.tick, lot_size=self.lot, book_levels=None)
 
     # ---- helpers ------------------------------------------------------
     def _next_cid(self) -> int:
@@ -127,38 +133,30 @@ class ExchangeMirror:
         return round(qty / self.lot) * self.lot
 
     def _submit_limit(self, kid: str, side: int, price: float, qty: float, now: dt.datetime,
-                      post_only: bool = True) -> str:
+                      post_only: bool = True) -> None:
         cid = self._next_cid()
         msg = LimitOrderMsg(MAKER_ID, cid, Side.BUY if side > 0 else Side.SELL,
                             self._price_ok(price), self._qty_ok(qty), post_only=post_only)
         self.ex.on_message(now, msg)
-        status = "accepted"
         for _, reply in self.kernel.drain():
             if isinstance(reply, OrderRejectedMsg) and reply.client_order_id == cid:
                 self.counts["rejected_cross" if "cross" in reply.reason else "rejected_increment"] += 1
-                return "rejected"
+                return
             if isinstance(reply, OrderAcceptedMsg) and reply.client_order_id == cid:
                 self.k2x[kid] = reply.order_id
                 self.x2k[reply.order_id] = kid
             if isinstance(reply, FillMsg):
-                # cannot happen with post_only, kept for the non-post-only option
-                self.counts["unexpected_fill"] += 1
-                status = "filled"
+                self.counts["unexpected_fill"] += 1  # only possible for non-post-only orders
             if isinstance(reply, DoneMsg) and reply.reason == "filled":
                 self._forget(kid)
-        return status
 
-    def _cancel(self, kid: str, now: dt.datetime) -> bool:
+    def _cancel(self, kid: str, now: dt.datetime) -> None:
         xid = self.k2x.get(kid)
         if xid is None:
-            return False
+            return
         self.ex.on_message(now, CancelOrderMsg(MAKER_ID, xid))
-        ok = True
-        for _, reply in self.kernel.drain():
-            if isinstance(reply, OrderRejectedMsg):
-                ok = False
+        self.kernel.drain()
         self._forget(kid)
-        return ok
 
     def _forget(self, kid: str) -> None:
         xid = self.k2x.pop(kid, None)
@@ -168,8 +166,7 @@ class ExchangeMirror:
     # ---- event application --------------------------------------------
     def reset(self, rows: list[tuple[str, int, float, float, int]]) -> None:
         """Rebuild the exchange from a snapshot block, oldest order first (FIFO)."""
-        self.kernel = CaptureKernel()
-        self.ex = Exchange(EXCHANGE_ID, self.kernel, tick_size=self.tick, lot_size=self.lot)
+        self._new_exchange()
         self.k2x.clear()
         self.x2k.clear()
         for oid, side, price, qty, t in sorted(rows, key=lambda r: r[4]):
@@ -283,9 +280,6 @@ class ExchangeMirror:
                 out[kid] = (1 if o.side is Side.BUY else -1, o.price, o.size)
         return out
 
-    def maker_id(self, fill: FillMsg) -> Optional[str]:
-        return self.x2k.get(fill.order_id)
-
 
 # ---------------------------------------------------------------------------
 
@@ -341,48 +335,35 @@ def group_trades(t: DayTable, max_span_us: int = 5_000) -> tuple[list[TradeGroup
 class TradeCheck:
     """Per trade-group comparison between Kraken's trades and the exchange."""
 
-    group: int
-    us: int
-    side: int
     n_trades: int
     hist_qty: float
     hist_vwap: float
-    hist_prices: tuple
     exch_qty: float = 0.0
     exch_vwap: float = float("nan")
-    exch_prices: tuple = ()
-    price_match: bool = False  # same multiset of prices
+    price_match: bool = False  # same set of fill prices
     qty_match: bool = False  # same total qty (lot tolerance)
     maker_match: Optional[float] = None  # share of maker ids the exchange filled that Kraken filled
-    best_before: Optional[int] = None  # exchange best opposite price (ticks) before execution
-    trade_at_best: Optional[bool] = None  # first trade price == best_before
+    trade_at_best: Optional[bool] = None  # first trade price == exchange best opposite price before execution
     unmatched: bool = False  # no maker rows found in the feed for this group
     stale: bool = False  # book channel silent for > STALE_NS before this trade (collector gap)
 
 
-# ---------------------------------------------------------------------------
-# the replay loop
-
-
 @dataclass
 class Checkpoint:
-    """One comparison of two books (A vs B) at a moment in time."""
+    """One comparison of book A (exchange or refbook) against book B (reference or Kraken snapshot)."""
 
-    exch_ns: int
     kind: str  # 'snapshot' (vs Kraken snapshot) or 'sample' (exchange vs refbook)
     who: str  # 'exchange' or 'refbook'
     best_bid_a: Optional[int]
     best_ask_a: Optional[int]
     best_bid_b: Optional[int]
     best_ask_b: Optional[int]
-    depth_a: list  # [(price, lots)] per side: {'bid': [...], 'ask': [...]} flattened below
-    depth_b: list
-    n_a: int = 0  # orders in A
-    n_b: int = 0
-    n_common: int = 0  # ids in both
-    n_qty_diff: int = 0  # common ids with different qty or price
-    n_only_a: int = 0
-    n_only_b: int = 0
+    depth_a: tuple  # (bid levels, ask levels), each [(price, lots)]
+    depth_b: tuple
+    n_b: int  # orders in B
+    n_only_a: int
+    n_only_b: int
+    n_qty_diff: int  # ids in both books with different price or qty
     gap_s: float = 0.0  # snapshot checkpoints: seconds of book-channel silence before the snapshot
 
 
@@ -404,98 +385,86 @@ class ReplayResult:
     elapsed_s: float = 0.0
 
 
-def _compare(a_best, a_levels, a_dict, b_best, b_levels, b_dict, exch_ns, kind, who, depth,
-             window=None) -> Checkpoint:
+def _view(book, depth: int):
+    """(best bid/ask, top-``depth`` levels per side, id -> (side, price, qty)) of a RefBook or ExchangeMirror."""
+    return (book.best(1), book.best(-1)), (book.levels(1, depth), book.levels(-1, depth)), book.as_dict()
+
+
+def _snapshot_view(rows, tick, lot):
+    """``_view`` of a snapshot block, plus its price window (lowest bid, highest ask)."""
+    rb = RefBook(tick, lot)
+    rb.reset(rows)
+    window = (min(rb.bids) if rb.bids else 0, max(rb.asks) if rb.asks else 10**12)
+    return _view(rb, DEPTH), window
+
+
+def _compare(a, b, kind: str, who: str, window=None) -> Checkpoint:
+    (a_best, a_levels, a_orders), (b_best, b_levels, b_orders) = a, b
     if window is not None:
         # B is a Kraken snapshot = top 100 levels per side.  Kraken does not send
         # deletes for orders that leave that window, so A legitimately holds
         # deeper orders; compare only inside B's price range.
         lo_bid, hi_ask = window
-        a_dict = {k: v for k, v in a_dict.items()
-                  if (v[0] > 0 and v[1] >= lo_bid) or (v[0] < 0 and v[1] <= hi_ask)}
-    common = a_dict.keys() & b_dict.keys()
-    n_diff = sum(1 for k in common if a_dict[k] != b_dict[k])
+        a_orders = {k: v for k, v in a_orders.items()
+                    if (v[0] > 0 and v[1] >= lo_bid) or (v[0] < 0 and v[1] <= hi_ask)}
+    common = a_orders.keys() & b_orders.keys()
     return Checkpoint(
-        exch_ns=exch_ns, kind=kind, who=who,
-        best_bid_a=a_best[0], best_ask_a=a_best[1], best_bid_b=b_best[0], best_ask_b=b_best[1],
-        depth_a=a_levels, depth_b=b_levels,
-        n_a=len(a_dict), n_b=len(b_dict), n_common=len(common), n_qty_diff=n_diff,
-        n_only_a=len(a_dict) - len(common), n_only_b=len(b_dict) - len(common),
+        kind, who, a_best[0], a_best[1], b_best[0], b_best[1], a_levels, b_levels,
+        n_b=len(b_orders), n_only_a=len(a_orders) - len(common), n_only_b=len(b_orders) - len(common),
+        n_qty_diff=sum(1 for k in common if a_orders[k] != b_orders[k]),
     )
 
 
-def _snapshot_view(rows, tick, lot, depth):
-    """Best prices, top-N levels, id->(side,price,qty) and the price window of a snapshot block."""
-    rb = RefBook(tick, lot)
-    rb.reset(rows)
-    window = (min(rb.bids) if rb.bids else 0, max(rb.asks) if rb.asks else 10**12)
-    return (rb.best(1), rb.best(-1)), (rb.levels(1, depth), rb.levels(-1, depth)), rb.as_dict(), window
-
-
 def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float = 1e-8,
-               sample_s: float = 1.0, depth: int = 10, resync: bool = True,
-               wait_for_snapshot: bool = True, progress: bool = False) -> ReplayResult:
+               sample_s: float = 1.0) -> ReplayResult:
     """Replay one day.  See the module docstring for the two modes.
 
-    ``wait_for_snapshot``: a day file cut at midnight starts in the middle of a
-    session, and the book that existed before the cut is unknown until the
-    first snapshot block.  By default events before it are skipped and
-    counted (``before_first_snapshot``); pass False to build a partial book
-    from the adds alone (both books then miss the same resting orders).
+    A day file is cut at midnight and starts mid-session, so the book is unknown
+    until the first snapshot block: earlier events are skipped and counted
+    (``before_first_snapshot``).
     """
-    import time as _time
-
-    t0 = _time.time()
+    t0 = time.perf_counter()
     ref = RefBook(tick, lot)
     mir = ExchangeMirror(tick, lot)
     res = ReplayResult(mode, t.symbol, t.path, tick, lot, t.n, 0, int(t.exch_ns[0]), int(t.exch_ns[-1]),
                        mir.counts, ref.counts)
-
-    groups, exec_at, skip = ([], {}, {})
-    if mode == "taker":
-        groups, exec_at, skip = group_trades(t)
+    groups, exec_at, skip = group_trades(t) if mode == "taker" else ([], {}, {})
 
     sample_ns = int(sample_s * 1e9)
     next_sample = None
-    i = 0
-    n = t.n
     etype, side, price, qty, oid, exch_ns, orig_ns, block = (
         t.etype, t.side, t.price, t.qty, t.order_id, t.exch_ns, t.orig_ns, t.block)
     have_book = False
     last_book_ns = 0
+    i, n = 0, t.n
 
     while i < n:
         e = int(etype[i])
 
         # ---- snapshot block: compare, then re-sync both books ----------------
         if e == SNAPSHOT:
-            b = block[i]
             j = i
             rows = []
-            while j < n and etype[j] == SNAPSHOT and block[j] == b:
+            while j < n and etype[j] == SNAPSHOT and block[j] == block[i]:
                 rows.append((oid[j], int(side[j]), float(price[j]), float(qty[j]), int(orig_ns[j])))
                 j += 1
             res.n_snapshots += 1
             if have_book:
-                s_best, s_levels, s_dict, s_window = _snapshot_view(rows, tick, lot, depth)
-                now_ns = int(exch_ns[i])
-                gap = (now_ns - last_book_ns) / 1e9 if last_book_ns else 0.0
+                s_view, s_window = _snapshot_view(rows, tick, lot)
+                gap = (int(exch_ns[i]) - last_book_ns) / 1e9
                 for who, bk in (("exchange", mir), ("refbook", ref)):
-                    cp = _compare(
-                        (bk.best(1), bk.best(-1)), (bk.levels(1, 3 * depth), bk.levels(-1, 3 * depth)), bk.as_dict(),
-                        s_best, s_levels, s_dict, now_ns, "snapshot", who, depth, window=s_window)
+                    cp = _compare(_view(bk, 3 * DEPTH), s_view, "snapshot", who, window=s_window)
                     cp.gap_s = gap
                     res.checkpoints.append(cp)
-            if resync or not have_book:
-                ref.reset(rows)
-                mir.reset(rows)
+            ref.reset(rows)
+            mir.reset(rows)
             have_book = True
             last_book_ns = int(exch_ns[i])
-            next_sample = int(exch_ns[i]) + sample_ns
+            next_sample = last_book_ns + sample_ns
             i = j
             continue
 
-        if wait_for_snapshot and not have_book:
+        if not have_book:
             mir.counts["before_first_snapshot"] += 1
             i += 1
             continue
@@ -506,8 +475,7 @@ def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float
         # ---- taker-mode execution point -------------------------------------
         g_idx = exec_at.get(i)
         if g_idx is not None:
-            g = groups[g_idx]
-            chk = _execute_group(g, g_idx, t, mir, now)
+            chk = _execute_group(groups[g_idx], t, mir, now)
             chk.stale = (now_ns - last_book_ns) > STALE_NS
             res.trade_checks.append(chk)
 
@@ -520,11 +488,8 @@ def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float
             continue
 
         # ---- periodic exchange-vs-refbook samples (book channel time) ---------
-        if next_sample is not None and now_ns >= next_sample:
-            res.checkpoints.append(_compare(
-                (mir.best(1), mir.best(-1)), (mir.levels(1, 3 * depth), mir.levels(-1, 3 * depth)), mir.as_dict(),
-                (ref.best(1), ref.best(-1)), (ref.levels(1, depth), ref.levels(-1, depth)), ref.as_dict(),
-                now_ns, "sample", "exchange", depth))
+        if now_ns >= next_sample:
+            res.checkpoints.append(_compare(_view(mir, 3 * DEPTH), _view(ref, DEPTH), "sample", "exchange"))
             while next_sample <= now_ns:
                 next_sample += sample_ns
 
@@ -536,44 +501,36 @@ def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float
             mir.add(k, s, p, q, now, placed=ns_to_dt(int(orig_ns[i])))
         elif e == MODIFY:
             ref.modify(k, s, p, q, int(orig_ns[i]))
-            if i not in skip:
-                mir.modify(k, s, p, q, now)
-            else:
+            if i in skip:
                 mir.reconcile_modify(k, s, p, q, now)
+            else:
+                mir.modify(k, s, p, q, now)
         elif e == DELETE:
             ref.delete(k)
-            if i not in skip:
-                mir.delete(k, now)
-            else:
+            if i in skip:
                 mir.reconcile_delete(k, now)
+            else:
+                mir.delete(k, now)
         i += 1
-        if progress and i % 100_000 == 0:
-            print(f"  {i:,}/{n:,} events  {_time.time() - t0:.0f}s", flush=True)
 
-    res.elapsed_s = _time.time() - t0
+    res.elapsed_s = time.perf_counter() - t0
     return res
 
 
 def _trade_vs_best(i: int, t: DayTable, mir: ExchangeMirror) -> TradeCheck:
     """Mirror mode: does the historical trade price equal our best opposite quote?"""
-    side = int(t.side[i])
-    p_ticks = int(round(float(t.price[i]) / mir.tick))
-    best = mir.best(-side)
-    return TradeCheck(group=-1, us=int(t.exch_ns[i] // 1000), side=side, n_trades=1,
-                      hist_qty=float(t.qty[i]), hist_vwap=float(t.price[i]), hist_prices=(float(t.price[i]),),
-                      best_before=best, trade_at_best=(best == p_ticks) if best is not None else None)
+    best = mir.best(-int(t.side[i]))
+    return TradeCheck(n_trades=1, hist_qty=float(t.qty[i]), hist_vwap=float(t.price[i]),
+                      trade_at_best=None if best is None else best == round(float(t.price[i]) / mir.tick))
 
 
-def _execute_group(g: TradeGroup, g_idx: int, t: DayTable, mir: ExchangeMirror, now: dt.datetime) -> TradeCheck:
+def _execute_group(g: TradeGroup, t: DayTable, mir: ExchangeMirror, now: dt.datetime) -> TradeCheck:
     """Taker mode: submit the group's total quantity as one market order and compare."""
     hist_qty = float(sum(g.qtys))
-    hist_vwap = float(sum(p * q for p, q in zip(g.prices, g.qtys)) / hist_qty) if hist_qty else float("nan")
-    chk = TradeCheck(group=g_idx, us=g.us, side=g.side, n_trades=len(g.rows), hist_qty=hist_qty,
-                     hist_vwap=hist_vwap, hist_prices=tuple(sorted(set(g.prices))),
-                     unmatched=not g.maker_rows)
-    chk.best_before = mir.best(-g.side)
-    p0 = int(round(g.prices[0] / mir.tick))
-    chk.trade_at_best = (chk.best_before == p0) if chk.best_before is not None else None
+    chk = TradeCheck(n_trades=len(g.rows), hist_qty=hist_qty, unmatched=not g.maker_rows,
+                     hist_vwap=sum(p * q for p, q in zip(g.prices, g.qtys)) / hist_qty if hist_qty else float("nan"))
+    best = mir.best(-g.side)
+    chk.trade_at_best = None if best is None else best == round(g.prices[0] / mir.tick)
     if chk.unmatched:
         mir.counts["trade_unmatched"] += 1
         return chk  # cannot execute without double counting the maker events
@@ -582,10 +539,10 @@ def _execute_group(g: TradeGroup, g_idx: int, t: DayTable, mir: ExchangeMirror, 
     xq = sum(f.size for f in fills)
     chk.exch_qty = float(xq)
     chk.exch_vwap = float(sum(f.price * f.size for f in fills) / xq) if xq else float("nan")
-    chk.exch_prices = tuple(sorted({round(f.price, 10) for f in fills}))
-    chk.price_match = chk.exch_prices == tuple(round(p, 10) for p in chk.hist_prices)
+    chk.price_match = (tuple(sorted({round(f.price, 10) for f in fills}))
+                       == tuple(round(p, 10) for p in sorted(set(g.prices))))
     chk.qty_match = abs(xq - hist_qty) <= mir.lot * 1.5
-    # maker identity: which Kraken orders did Kraken fill vs which did we fill
+    # maker identity: did we fill the orders Kraken filled?
     hist_makers = {t.order_id[r] for r in g.maker_rows}
     if makers:
         chk.maker_match = sum(1 for k in makers if k in hist_makers) / len(makers)
