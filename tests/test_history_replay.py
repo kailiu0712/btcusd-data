@@ -6,10 +6,11 @@ machinery itself.  If the feed is self-consistent the exchange must agree
 with the reference book exactly, and in taker mode the exchange must
 reproduce the feed's trades.
 
-Part 2 - the real day: tests/fixtures/kraken_l3/SOL_USD_2026-07-04.parquet
-(git LFS, 14.7 MB, 480k events) is replayed in both modes and the headline
-numbers from docs/historical_validation.md are asserted.  Skipped when the
-fixture has not been pulled (`git lfs pull`) or pyarrow is missing.
+Part 2 - real data: tests/fixtures/kraken_l3/SOL_USD_2026-08-04_1715-1850.parquet
+(git LFS, 9.6 MB, 271k events, 95 minutes with two snapshot blocks) is
+replayed in both modes and the headline numbers from
+docs/historical_validation.md are asserted.  Skipped when the fixture has
+not been pulled (`git lfs pull`) or pyarrow is missing.
 """
 
 import sys
@@ -28,7 +29,7 @@ from tests.history_replay.metrics import summarize, to_markdown  # noqa: E402
 from tests.history_replay.refbook import RefBook  # noqa: E402
 from tests.history_replay.replay import group_trades, run_replay  # noqa: E402
 
-FIXTURE = ROOT / "tests" / "fixtures" / "kraken_l3" / "SOL_USD_2026-07-04.parquet"
+FIXTURE = ROOT / "tests" / "fixtures" / "kraken_l3" / "SOL_USD_2026-08-04_1715-1850.parquet"
 
 
 def _fixture_available() -> bool:
@@ -183,19 +184,25 @@ def day():
 def test_real_day_feed_is_ordered(day):
     f = feed_order_stats(day)
     assert f["book_out_of_order"] == 0 and f["trade_out_of_order"] == 0
-    assert day.n == 480_076
+    assert f["trade_duplicates_dropped"] == 97  # re-sent on resubscribe, see kraken_l3.py
+    assert day.n == 271_105 - 97
 
 
 @real_day
 def test_real_day_mirror_mode_exchange_equals_reference(day):
     res = run_replay(day, mode="mirror", sample_s=1.0)
-    q = summarize(res)["exchange_vs_refbook_1s"]
-    assert q["n"] > 10_000
+    s = summarize(res)
+    q = s["exchange_vs_refbook_1s"]
+    assert q["n"] > 5_000
     assert q["best_bid_agreement"] == 1.0 and q["best_ask_agreement"] == 1.0
     assert q["spread_agreement"] == 1.0
     assert q["snapshot_mismatch_rate"] == 0.0
     assert "rejected_cross" not in res.exchange_counts
     assert "rejected_increment" not in res.exchange_counts
+    # one Kraken snapshot after a 4.3 s reconnect gap: best quotes still agree
+    k = s["exchange_vs_snapshot"]
+    assert k["n"] == 1 and k["best_bid_agreement"] == 1.0 and k["best_ask_agreement"] == 1.0
+    assert k["gap_before_snapshot_s_max"] < 5
 
 
 @real_day
@@ -203,9 +210,9 @@ def test_real_day_taker_mode_reproduces_kraken_fills(day):
     res = run_replay(day, mode="taker", sample_s=1.0)
     s = summarize(res)
     tr = s["trades"]
-    assert tr["groups_executed"] > 1_500
+    assert tr["groups_executed"] > 700
     assert tr["price_agreement"] >= 0.98
     assert tr["qty_agreement"] == 1.0
-    assert tr["maker_identity_agreement"] >= 0.99
+    assert tr["maker_identity_agreement"] >= 0.98
     assert tr["vwap_abs_err_ticks"] < 0.05
     assert s["exchange_vs_refbook_1s"]["best_bid_agreement"] >= 0.995

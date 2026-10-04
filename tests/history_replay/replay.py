@@ -175,12 +175,31 @@ class ExchangeMirror:
         for oid, side, price, qty, t in sorted(rows, key=lambda r: r[4]):
             self._submit_limit(oid, side, price, qty, ns_to_dt(t), post_only=False)
 
-    def add(self, kid: str, side: int, price: float, qty: float, now: dt.datetime) -> None:
+    def add(self, kid: str, side: int, price: float, qty: float, now: dt.datetime,
+            placed: Optional[dt.datetime] = None) -> None:
+        """``placed`` is the order's own timestamp (event_timestamp).  An order
+        that re-enters the 100-level window is published as 'add' long after
+        it was placed, but at Kraken it sits *ahead* of everything younger at
+        its price.  The exchange has no insert-at-position, so younger orders
+        at that price are cancelled and re-submitted behind it (counted as
+        ``requeued_for_priority``)."""
         if kid in self.k2x:
             self.counts["add_replace"] += 1
             self._cancel(kid, now)
         self.counts["add"] += 1
-        self._submit_limit(kid, side, price, qty, now)
+        placed = placed or now
+        younger = []
+        level = (self.ex.bids if side > 0 else self.ex.asks).get(round(price / self.tick))
+        if level is not None:
+            younger = [(self.x2k.get(o.order_id), o.time, o.size * self.lot) for o in level.orders.values()
+                       if o.time > placed and o.order_id in self.x2k]
+        for ykid, _, _ in younger:
+            self._cancel(ykid, now)
+        self._submit_limit(kid, side, price, qty, placed)
+        for ykid, ytime, yqty in younger:
+            self._submit_limit(ykid, side, price, yqty, ytime, post_only=False)
+        if younger:
+            self.counts["requeued_for_priority"] += len(younger)
 
     def modify(self, kid: str, side: int, price: float, qty: float, now: dt.datetime) -> None:
         """No amend in the exchange: cancel + resubmit (goes to the back of the queue)."""
@@ -198,6 +217,36 @@ class ExchangeMirror:
             return
         self.counts["delete"] += 1
         self._cancel(kid, now)
+
+    def reconcile_delete(self, kid: str, now: dt.datetime) -> None:
+        """Taker mode: Kraken says this maker is gone because of the sweep we just
+        executed.  If our engine filled a different order at that price (FIFO
+        disagreement), the order is still resting here - cancel it so the book
+        matches the feed's post-trade state instead of carrying a ghost."""
+        xid = self.k2x.get(kid)
+        if xid is not None and xid in self.ex.orders_by_id:
+            self.counts["reconciled_cancel"] += 1
+            self._cancel(kid, now)
+        else:
+            self.counts["skipped_maker_event"] += 1
+            self._forget(kid)
+
+    def reconcile_modify(self, kid: str, side: int, price: float, qty: float, now: dt.datetime) -> None:
+        """Taker mode: Kraken says this maker now has ``qty`` left after the sweep.
+        If our engine left it with the same size, nothing to do; otherwise set it."""
+        xid = self.k2x.get(kid)
+        exists = xid is not None and xid in self.ex.orders_by_id
+        target = round(qty / self.lot)
+        if exists and self.ex.orders_by_id[xid].size == target:
+            self.counts["skipped_maker_event"] += 1
+            return
+        if exists:
+            self._cancel(kid, now)
+        else:
+            self._forget(kid)
+        if target > 0:
+            self._submit_limit(kid, side, price, qty, now)
+        self.counts["reconciled_replace"] += 1
 
     def market(self, side: int, qty: float, now: dt.datetime) -> tuple[list[FillMsg], list[str]]:
         """Taker mode: submit one market order; return (taker fills, Kraken ids of makers hit)."""
@@ -355,7 +404,15 @@ class ReplayResult:
     elapsed_s: float = 0.0
 
 
-def _compare(a_best, a_levels, a_dict, b_best, b_levels, b_dict, exch_ns, kind, who, depth) -> Checkpoint:
+def _compare(a_best, a_levels, a_dict, b_best, b_levels, b_dict, exch_ns, kind, who, depth,
+             window=None) -> Checkpoint:
+    if window is not None:
+        # B is a Kraken snapshot = top 100 levels per side.  Kraken does not send
+        # deletes for orders that leave that window, so A legitimately holds
+        # deeper orders; compare only inside B's price range.
+        lo_bid, hi_ask = window
+        a_dict = {k: v for k, v in a_dict.items()
+                  if (v[0] > 0 and v[1] >= lo_bid) or (v[0] < 0 and v[1] <= hi_ask)}
     common = a_dict.keys() & b_dict.keys()
     n_diff = sum(1 for k in common if a_dict[k] != b_dict[k])
     return Checkpoint(
@@ -368,16 +425,24 @@ def _compare(a_best, a_levels, a_dict, b_best, b_levels, b_dict, exch_ns, kind, 
 
 
 def _snapshot_view(rows, tick, lot, depth):
-    """Best prices, top-N levels and id->(side,price,qty) for a raw snapshot block."""
+    """Best prices, top-N levels, id->(side,price,qty) and the price window of a snapshot block."""
     rb = RefBook(tick, lot)
     rb.reset(rows)
-    return (rb.best(1), rb.best(-1)), (rb.levels(1, depth), rb.levels(-1, depth)), rb.as_dict()
+    window = (min(rb.bids) if rb.bids else 0, max(rb.asks) if rb.asks else 10**12)
+    return (rb.best(1), rb.best(-1)), (rb.levels(1, depth), rb.levels(-1, depth)), rb.as_dict(), window
 
 
 def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float = 1e-8,
                sample_s: float = 1.0, depth: int = 10, resync: bool = True,
-               progress: bool = False) -> ReplayResult:
-    """Replay one day.  See the module docstring for the two modes."""
+               wait_for_snapshot: bool = True, progress: bool = False) -> ReplayResult:
+    """Replay one day.  See the module docstring for the two modes.
+
+    ``wait_for_snapshot``: a day file cut at midnight starts in the middle of a
+    session, and the book that existed before the cut is unknown until the
+    first snapshot block.  By default events before it are skipped and
+    counted (``before_first_snapshot``); pass False to build a partial book
+    from the adds alone (both books then miss the same resting orders).
+    """
     import time as _time
 
     t0 = _time.time()
@@ -412,13 +477,13 @@ def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float
                 j += 1
             res.n_snapshots += 1
             if have_book:
-                s_best, s_levels, s_dict = _snapshot_view(rows, tick, lot, depth)
+                s_best, s_levels, s_dict, s_window = _snapshot_view(rows, tick, lot, depth)
                 now_ns = int(exch_ns[i])
                 gap = (now_ns - last_book_ns) / 1e9 if last_book_ns else 0.0
                 for who, bk in (("exchange", mir), ("refbook", ref)):
                     cp = _compare(
                         (bk.best(1), bk.best(-1)), (bk.levels(1, 3 * depth), bk.levels(-1, 3 * depth)), bk.as_dict(),
-                        s_best, s_levels, s_dict, now_ns, "snapshot", who, depth)
+                        s_best, s_levels, s_dict, now_ns, "snapshot", who, depth, window=s_window)
                     cp.gap_s = gap
                     res.checkpoints.append(cp)
             if resync or not have_book:
@@ -428,6 +493,11 @@ def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float
             last_book_ns = int(exch_ns[i])
             next_sample = int(exch_ns[i]) + sample_ns
             i = j
+            continue
+
+        if wait_for_snapshot and not have_book:
+            mir.counts["before_first_snapshot"] += 1
+            i += 1
             continue
 
         now_ns = int(exch_ns[i])
@@ -463,20 +533,19 @@ def run_replay(t: DayTable, mode: str = "mirror", tick: float = 0.01, lot: float
         k, s, p, q = oid[i], int(side[i]), float(price[i]), float(qty[i])
         if e == ADD:
             ref.add(k, s, p, q, int(orig_ns[i]))
-            mir.add(k, s, p, q, now)
+            mir.add(k, s, p, q, now, placed=ns_to_dt(int(orig_ns[i])))
         elif e == MODIFY:
             ref.modify(k, s, p, q, int(orig_ns[i]))
             if i not in skip:
                 mir.modify(k, s, p, q, now)
             else:
-                mir.counts["skipped_maker_event"] += 1
+                mir.reconcile_modify(k, s, p, q, now)
         elif e == DELETE:
             ref.delete(k)
             if i not in skip:
                 mir.delete(k, now)
             else:
-                mir.counts["skipped_maker_event"] += 1
-                mir._forget(k)  # exchange removed it when it filled; keep the id map clean
+                mir.reconcile_delete(k, now)
         i += 1
         if progress and i % 100_000 == 0:
             print(f"  {i:,}/{n:,} events  {_time.time() - t0:.0f}s", flush=True)

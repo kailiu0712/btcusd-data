@@ -30,6 +30,8 @@ def main(argv=None) -> int:
     ap.add_argument("--depth", type=int, default=10, help="levels compared per side")
     ap.add_argument("--sample", type=float, default=1.0, help="seconds between exchange-vs-reference samples")
     ap.add_argument("--no-resync", action="store_true", help="do not rebuild the books at each snapshot")
+    ap.add_argument("--no-wait-snapshot", action="store_true",
+                    help="replay events before the first snapshot on a partial book instead of skipping them")
     ap.add_argument("--limit", type=int, default=None, help="only the first N rows (debugging)")
     ap.add_argument("--out", default="reports/replay")
     ap.add_argument("--no-plots", action="store_true")
@@ -39,7 +41,8 @@ def main(argv=None) -> int:
         t = load_day(f, limit=a.limit)
         print(f"{Path(f).name}: {t.n:,} events, replaying ({a.mode}) ...", flush=True)
         res = run_replay(t, mode=a.mode, tick=a.tick, lot=a.lot, sample_s=a.sample,
-                         depth=a.depth, resync=not a.no_resync, progress=True)
+                         depth=a.depth, resync=not a.no_resync,
+                         wait_for_snapshot=not a.no_wait_snapshot, progress=True)
         s = summarize(res, feed_order_stats(t), depth=a.depth)
         out = Path(a.out) / Path(f).stem
         write_report(s, out)
