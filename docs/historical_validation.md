@@ -25,13 +25,13 @@ results but its snapshot comparison measured data loss, not the pipeline.
 `KrakenProcessed/SOL_USD/<date>.parquet`, one row per websocket message
 (see `tests/history_replay/kraken_l3.py` for the full column description).
 
-| event_type | 2026-08-04 | 2026-07-04 | meaning |
-|---|---|---|---|
-| snapshot | 2 190 rows, 4 blocks | 99 357 rows, 168 blocks | the full book, top 100 price levels per side, sent after each (re)connection |
-| add | 1 521 607 | 192 232 | an order entered the 100-level window (new, or re-entered after a price move) |
-| modify | 24 692 | 2 338 | remaining quantity changed (partial fill or amendment); `qty` is the new absolute quantity |
-| delete | 1 462 333 | 179 819 | an order was cancelled or fully filled (`qty = 0`), or price-amended (delete + add, same id) |
-| trade | 13 486 | 6 330 | trade channel: taker side, price, qty, `trade_id`, `ord_type` |
+| event_type | 2026-08-04           | 2026-07-04              | meaning                                                                                      |
+| ---------- | -------------------- | ----------------------- | -------------------------------------------------------------------------------------------- |
+| snapshot   | 2 190 rows, 4 blocks | 99 357 rows, 168 blocks | the full book, top 100 price levels per side, sent after each (re)connection                 |
+| add        | 1 521 607            | 192 232                 | an order entered the 100-level window (new, or re-entered after a price move)                |
+| modify     | 24 692               | 2 338                   | remaining quantity changed (partial fill or amendment); `qty` is the new absolute quantity   |
+| delete     | 1 462 333            | 179 819                 | an order was cancelled or fully filled (`qty = 0`), or price-amended (delete + add, same id) |
+| trade      | 13 486               | 6 330                   | trade channel: taker side, price, qty, `trade_id`, `ord_type`                                |
 
 Facts established from the files and used by the replay:
 
@@ -69,11 +69,11 @@ Two books run side by side on the same event stream
 
 Three comparisons:
 
-| comparison | when | what it tests |
-|---|---|---|
-| exchange vs reference | every second | the exchange's message handling and book (engine pipeline) |
-| exchange / reference vs Kraken snapshot | each snapshot block, before re-syncing | the whole chain data → book, limited by feed gaps |
-| exchange fills vs Kraken trades (taker mode) | each sweep | the matching engine on real order flow |
+| comparison                                   | when                                   | what it tests                                              |
+| -------------------------------------------- | -------------------------------------- | ---------------------------------------------------------- |
+| exchange vs reference                        | every second                           | the exchange's message handling and book (engine pipeline) |
+| exchange / reference vs Kraken snapshot      | each snapshot block, before re-syncing | the whole chain data → book, limited by feed gaps          |
+| exchange fills vs Kraken trades (taker mode) | each sweep                             | the matching engine on real order flow                     |
 
 **Taker mode.** Consecutive same-side trades within 5 ms form a *sweep*.
 The sweep's total quantity is submitted as one market order from a separate
@@ -97,30 +97,30 @@ so FIFO priority is restored from `event_timestamp`.
 
 ## 3. Metrics (definitions in `tests/history_replay/metrics.py`)
 
-| requested metric | implemented as |
-|---|---|
-| best bid and ask agreement | share of checkpoints with equal best prices; mean \|Δ\| in ticks |
-| spread reconstruction error | share with equal spread; mean \|Δspread\| in ticks |
-| depth error by price level | for levels 1–10 per side: price agreement, and size error (abs units, relative) *at the reference's price* |
-| trade price and quantity agreement | mirror: trade price == exchange best opposite quote; taker: same fill-price set, same total quantity, VWAP error, maker identity agreement |
-| book-snapshot mismatch rate | (orders only in one book + orders with different price/qty) / orders in the reference |
-| missing, duplicated, out-of-order events | `*_unknown`, `add_duplicate`, `add_replace`, out-of-order timestamp counts per channel, feed gap before each snapshot |
-| rejected / unprocessed events | `rejected_cross`, `rejected_increment`, `trade_unmatched` |
+| requested metric                         | implemented as                                                                                                                             |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| best bid and ask agreement               | share of checkpoints with equal best prices; mean \|Δ\| in ticks                                                                           |
+| spread reconstruction error              | share with equal spread; mean \|Δspread\| in ticks                                                                                         |
+| depth error by price level               | for levels 1–10 per side: price agreement, and size error (abs units, relative) *at the reference's price*                                 |
+| trade price and quantity agreement       | mirror: trade price == exchange best opposite quote; taker: same fill-price set, same total quantity, VWAP error, maker identity agreement |
+| book-snapshot mismatch rate              | (orders only in one book + orders with different price/qty) / orders in the reference                                                      |
+| missing, duplicated, out-of-order events | `*_unknown`, `add_duplicate`, `add_replace`, out-of-order timestamp counts per channel, feed gap before each snapshot                      |
+| rejected / unprocessed events            | `rejected_cross`, `rejected_increment`, `trade_unmatched`                                                                                  |
 
 ## 4. Results
 
 `uv run python -m tests.history_replay.run_replay <file> [--mode taker]`;
-the full day takes about 60 s per mode (35–50 k events/s).
+the full day takes about 60 s per mode (35–50 k events/s) with the exchange's orderbook recording off (ExchangeMirror passes book_levels=None, see section 6).
 
 ### 4.1 Engine pipeline: exchange vs reference book, every second
 
-| | 08-04 full day, 51 959 checkpoints | 08-04 fixture slice (17:15–18:50), 5 400 checkpoints | 07-04, 10 146 checkpoints |
-|---|---|---|---|
-| best bid / ask agreement, mirror | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
-| order mismatch rate, mirror | 0.000 % (0 of 34.4 M) | 0.000 % | 0.000 % |
-| best bid / ask agreement, taker | 99.94 % / 99.94 % | 99.91 % / 99.93 % | 99.87 % |
-| order mismatch rate, taker | 0.010 % | 0.026 % | 0.011 % |
-| rejected adds (would cross) | 0 | 0 | 0 |
+|                                  | 08-04 full day, 51 959 checkpoints | 08-04 fixture slice (17:15–18:50), 5 400 checkpoints | 07-04, 10 146 checkpoints |
+| -------------------------------- | ---------------------------------- | ---------------------------------------------------- | ------------------------- |
+| best bid / ask agreement, mirror | 100 % / 100 %                      | 100 % / 100 %                                        | 100 % / 100 %             |
+| order mismatch rate, mirror      | 0.000 % (0 of 34.4 M)              | 0.000 %                                              | 0.000 %                   |
+| best bid / ask agreement, taker  | 99.94 % / 99.94 %                  | 99.91 % / 99.93 %                                    | 99.87 %                   |
+| order mismatch rate, taker       | 0.010 %                            | 0.026 %                                              | 0.011 %                   |
+| rejected adds (would cross)      | 0                                  | 0                                                    | 0                         |
 
 Mirror mode is exact on every file: every book event produced the same
 book in the exchange as in the reference. The small taker-mode residue is
@@ -128,16 +128,16 @@ the 1 % of sweeps below where the engine's fill differed from Kraken's.
 
 ### 4.2 Matching engine on real order flow (taker mode)
 
-| | 08-04 full day | 08-04 fixture slice | 07-04 |
-|---|---|---|---|
-| historical trades (after the first snapshot, duplicates dropped) | 8 576 | 1 043 | 6 330 |
-| sweeps executed | 5 914 | 715 | 1 685 |
-| price agreement — same set of fill prices | **99.83 %** | 98.74 % | 98.93 % |
-| quantity agreement — same total filled | **100 %** | 100 % | 100 % |
-| VWAP error (ticks) | 0.003 | 0.026 | 0.012 |
-| maker identity agreement — the engine filled the orders Kraken filled | **99.21 %** | 98.45 % | 99.68 % |
-| trade price == exchange best opposite quote | 100 % | 100 % | 98.5 % |
-| sweeps where Kraken's maker state had to be enforced afterwards | 411 (7 %) | 97 (14 %) | — |
+|                                                                       | 08-04 full day | 08-04 fixture slice | 07-04   |
+| --------------------------------------------------------------------- | -------------- | ------------------- | ------- |
+| historical trades (after the first snapshot, duplicates dropped)      | 8 576          | 1 043               | 6 330   |
+| sweeps executed                                                       | 5 914          | 715                 | 1 685   |
+| price agreement — same set of fill prices                             | **99.83 %**    | 98.74 %             | 98.93 % |
+| quantity agreement — same total filled                                | **100 %**      | 100 %               | 100 %   |
+| VWAP error (ticks)                                                    | 0.003          | 0.026               | 0.012   |
+| maker identity agreement — the engine filled the orders Kraken filled | **99.21 %**    | 98.45 %             | 99.68 % |
+| trade price == exchange best opposite quote                           | 100 %          | 100 %               | 98.5 %  |
+| sweeps where Kraken's maker state had to be enforced afterwards       | 411 (7 %)      | 97 (14 %)           | —       |
 
 Where the engine and Kraken disagree on the maker, the cause is visible in
 the feed: the maker Kraken filled had been *modified* (partial fill or
@@ -147,12 +147,12 @@ busy hour with more partial fills, hence the lower score.
 
 ### 4.3 Data pipeline: reconstruction vs Kraken snapshots
 
-| | 08-04 (3 checkpoints) | 07-04 (167 checkpoints) |
-|---|---|---|
-| book-channel silence before the snapshot, median / max | 3.1 s / 4.3 s | 92.7 s / 116.7 s |
-| best bid / ask agreement | 100 % / 100 % | 10.2 % |
-| spread agreement | 100 % | 77.2 % |
-| order mismatch rate inside the snapshot window | 14.3 % | 69.1 % |
+|                                                               | 08-04 (3 checkpoints)  | 07-04 (167 checkpoints)           |
+| ------------------------------------------------------------- | ---------------------- | --------------------------------- |
+| book-channel silence before the snapshot, median / max        | 3.1 s / 4.3 s          | 92.7 s / 116.7 s                  |
+| best bid / ask agreement                                      | 100 % / 100 %          | 10.2 %                            |
+| spread agreement                                              | 100 %                  | 77.2 %                            |
+| order mismatch rate inside the snapshot window                | 14.3 %                 | 69.1 %                            |
 | of which: only in our book / only in snapshot / different qty | 128 / 92 / 29 of 1 742 | 30 450 / 29 082 / 8 701 of 98 758 |
 
 These numbers are identical for the exchange and the reference book, which
@@ -162,17 +162,17 @@ survives it; on 07-04 nothing survives.
 
 ### 4.4 Event quality (08-04, after the first snapshot)
 
-| counter | value |
-|---|---|
-| out-of-order timestamps | 0 (book), 0 (trade) |
-| duplicate trade rows dropped | 250 (97 in the fixture slice) |
-| adds that are window re-entries (old `event_timestamp`) | 38 477 (3.7 %), all at levels 51–100 |
-| exact duplicate adds (same live id, same price and qty) | 38 060 |
-| adds replacing a live id without a delete | 89 |
-| modify / delete for an unknown id | 56 / 0 |
-| modifies emulated as cancel + replace | 10 234 (taker) / 15 433 (mirror) |
-| younger orders re-queued behind a re-entering older order | 30 157 |
-| adds rejected (would cross / off grid) | 0 / 0 |
+| counter                                                   | value                                |
+| --------------------------------------------------------- | ------------------------------------ |
+| out-of-order timestamps                                   | 0 (book), 0 (trade)                  |
+| duplicate trade rows dropped                              | 250 (97 in the fixture slice)        |
+| adds that are window re-entries (old `event_timestamp`)   | 38 477 (3.7 %), all at levels 51–100 |
+| exact duplicate adds (same live id, same price and qty)   | 38 060                               |
+| adds replacing a live id without a delete                 | 89                                   |
+| modify / delete for an unknown id                         | 56 / 0                               |
+| modifies emulated as cancel + replace                     | 10 234 (taker) / 15 433 (mirror)     |
+| younger orders re-queued behind a re-entering older order | 30 157                               |
+| adds rejected (would cross / off grid)                    | 0 / 0                                |
 
 ## 5. Findings for the team
 
@@ -221,6 +221,11 @@ uv run python -m tests.history_replay.run_replay data/*.parquet --mode taker
 # pytest: 6 synthetic-feed tests + 3 tests on the fixture day (~30 s)
 uv run pytest tests/test_history_replay.py
 ```
+
+The replay builds its `Exchange` with `book_levels=None`, i.e. without the
+LOBSTER orderbook file: it already compares the exchange with the reference
+book every second, and one row per event would roughly halve the throughput
+and hold on the order of 100 MB for a day of this size (`components.md` §3b).
 
 Outputs per day: `report.md`, `metrics.json`, `1_quote_drift.png`
 (exchange vs reference every second), `2_depth_error.png`,

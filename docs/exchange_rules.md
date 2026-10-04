@@ -137,7 +137,44 @@ Every book change is appended to `Exchange.tape` as a `LobsterEvent`
 1 SUBMISSION, 2 PARTIAL_CANCEL (only from self-trade prevention), 3 DELETION,
 4 EXECUTION_VISIBLE. `price` is `ticks × tick_size × 10 000` (LOBSTER
 convention), `direction` is the **resting** side (+1 bid, −1 ask). See
-`docs/event_tape_schema.md` for the proposed richer tape.
+`docs/event_tape_schema.md` for the proposed richer tape. With recording on
+(the default), each tape line is followed by one orderbook row, see §9a.
+
+## 9a. Orderbook snapshot recording
+
+Next to every tape line the exchange appends one row of the LOBSTER
+*orderbook* file: the top `book_levels` price levels per side **after** that
+event. Row `i` belongs to tape line `i`. The file has no time column; time
+comes from the tape (`docs/event_tape_schema.md` §1a).
+
+| constructor argument | default | meaning |
+|---|---|---|
+| `book_levels` | 10 | levels per side recorded; `None` or 0 turns recording off (`book_rec is None`) |
+| `book_spill_dir` | `None` | `None`: full chunks stay in memory; a path: each full chunk is written there as `orderbook_NNNNNN.npy` and only one chunk stays resident |
+| `book_chunk_rows` | 65 536 | rows per chunk |
+
+* **Row layout**: `4 × book_levels` int64 columns in LOBSTER order,
+  `AskPrice_1, AskSize_1, BidPrice_1, BidSize_1, AskPrice_2, …`; best level
+  first on each side.
+* **Units**: price = ticks × tick_size × 10 000, the same fixed point as the
+  tape's `Price`; size = lots, the same unit as the tape's `Size` (original
+  LOBSTER uses shares).
+* **Empty level**: ask price 9 999 999 999, bid price −9 999 999 999, size 0.
+* **Levels** are aggregated over orders. A level with zero total size never
+  appears: execution and STP lines are logged before the emptied level is
+  deleted from the book, so the snapshot skips such levels (otherwise they
+  would take one of the `book_levels` slots).
+* **When a row is written**: exactly when a tape line is. Rejected orders and
+  market orders that find no liquidity write neither; the empty book before
+  the first event has no row.
+* **Reading**: `book_rec.to_array()` (loads everything), `iter_chunks()`
+  (chunk by chunk, spilled chunks are memory-mapped), `to_csv(path)`
+  (header-less LOBSTER CSV, streamed). `kernel_stop` writes the last partial
+  chunk to disk when `book_spill_dir` is set.
+* **Cost**: 8 × 4 × `book_levels` bytes per row (320 B at 10 levels, so 1 M
+  events ≈ 320 MB in memory; with `book_spill_dir` the resident part stays at
+  one chunk, ≈ 21 MB at the default) and one `O(L log k)` snapshot per tape
+  event, see `components.md` §3b for the throughput effect.
 
 ## 10. Not implemented (sponsor checklist vs. code)
 

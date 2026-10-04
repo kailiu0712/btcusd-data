@@ -19,6 +19,37 @@ what `sol_analysis/replay_tape.py` does. It does not record rejections,
 market orders that found no liquidity, the taker's identity, the agent
 behind an order, or client ids.
 
+## 1a. What exists: the LOBSTER orderbook file
+
+`Exchange.book_rec` is the matching LOBSTER *orderbook* file. After every line
+appended to the message tape the exchange appends one row holding the top
+`book_levels` (default 10) price levels per side *after* that event. Row `i`
+belongs to tape line `i`; the file has no time column, time comes from the
+tape.
+
+| column (level `i = 1 … N`) | type | content |
+|---|---|---|
+| `AskPrice_i` | int | price × 10 000 of the i-th best ask; 9 999 999 999 if the level is empty |
+| `AskSize_i` | int | lots resting at that price, all orders aggregated; 0 if empty |
+| `BidPrice_i` | int | price × 10 000 of the i-th best bid; −9 999 999 999 if empty |
+| `BidSize_i` | int | lots resting at that price; 0 if empty |
+
+Columns come in groups of four per level in the order above
+(`AskPrice_1, AskSize_1, BidPrice_1, BidSize_1, AskPrice_2, …`), `4 × N`
+columns in total. Prices use the same fixed point as the tape's `Price`
+column; sizes are in lots like the tape's `Size` column (original LOBSTER
+uses shares). Validation rules, memory behaviour and the constructor
+arguments are in `exchange_rules.md` §9a.
+
+```python
+book = pd.DataFrame(exchange.book_rec.to_array(), index=tape["Time"])  # tape = tape_to_dataframe(...)
+exchange.book_rec.to_csv("orderbook_10.csv")                           # header-less, streamed
+```
+
+Like the message tape it records book changes only: a rejected order, or a
+market order that finds nothing to hit, produces neither a tape line nor a
+row, and the empty book before the first event has no row.
+
 ## 2. Proposed authoritative event tape
 
 One row per exchange decision. Field names follow the sponsor's list; the
@@ -57,7 +88,8 @@ activity can be filtered by `agent_id` alone.
 |---|---|---|---|
 | exchange event tape (above) | every decision | `Exchange` | LOBSTER subset exists |
 | liquidation execution tape | every child order and fill of the liquidation agent, with `parent_liquidation_id`, arrival mid, benchmark prices | `ExecutionAgent` | fields exist in memory (`fills`, `arrival_mid`); not written |
-| order-book snapshot tape | top-N levels every Δt (LOBSTER orderbook file format: `ask_1, size_1, bid_1, size_1, …`) | a `Recorder` with `depth=N` or `Exchange.get_snapshot` | depth-1 CSV exists; TODO in README |
+| order-book snapshot tape, event-aligned | top-N levels after every tape event (LOBSTER orderbook file: `AskPrice_1, AskSize_1, BidPrice_1, BidSize_1, …`) | `Exchange.book_rec` | exists (§1a); N = `book_levels`, default 10 |
+| order-book snapshot tape, fixed interval | top-N levels every Δt | a `Recorder` with `depth=N`, or the last row at or before each sample time of the event-aligned file | depth-1 CSV exists; the `Recorder` does not write N > 1 |
 
 Every number in a report should be computable from these three files plus
 the run configuration (`parameters, seed, data version, code version`), which
