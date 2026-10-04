@@ -126,16 +126,6 @@ class LobsterEventType(Enum):
     EXECUTION_VISIBLE = 4
 
 
-@dataclass(slots=True)
-class LobsterEvent:
-    time: dt.datetime
-    event_type: LobsterEventType
-    order_id: int
-    size: int  # lot
-    price: int  # price * 10000
-    direction: int  # 1 = buy, -1 = sell (maker side)
-
-
 # LOBSTER sentinels for empty levels
 _EMPTY_ASK_PRICE = 9_999_999_999
 _EMPTY_BID_PRICE = -9_999_999_999
@@ -227,7 +217,7 @@ class Exchange:
         tick_size: float = 0.01,
         lot_size: float = 1e-8,
         book_levels: Optional[int] = 10,  # None / 0 disables book recording
-        book_spill_dir: Optional[Union[str, Path]] = None,
+        spill_dir: Optional[Union[str, Path]] = None,
         book_chunk_rows: int = 1 << 16,
     ):
         self.my_id = my_id
@@ -250,13 +240,19 @@ class Exchange:
         self.orders_by_id: dict[int, LimitOrder] = {}
         self._trade_seq = itertools.count(1)
         self._order_seq = itertools.count(1)
-        self.tape: list[LobsterEvent] = []
+
+        self.msg_rec = RowRecorder(
+            n_cols=6,
+            chunk_rows=book_chunk_rows,
+            spill_dir=spill_dir,
+            prefix="message",
+        )
 
         self.book_levels = book_levels or 0
         self.book_rec: Optional[RowRecorder] = None
         if self.book_levels > 0:
             self.book_rec = RowRecorder(
-                4 * self.book_levels, book_chunk_rows, book_spill_dir, "orderbook"
+                4 * self.book_levels, book_chunk_rows, spill_dir, "orderbook"
             )
             # row template: every level empty
             self._book_template = np.zeros(4 * self.book_levels, dtype=np.int64)
@@ -269,6 +265,8 @@ class Exchange:
         pass
 
     def kernel_stop(self, stop_time: dt.datetime) -> None:
+        if self.msg_rec is not None:
+            self.msg_rec.flush()
         if self.book_rec is not None:
             self.book_rec.flush()
 
@@ -555,17 +553,26 @@ class Exchange:
 
     # internal
 
-    def _log(self, time, event_type, order_id, size, price_ticks, direction) -> None:
-        self.tape.append(
-            LobsterEvent(
-                time,
-                event_type,
-                order_id,
-                size,
-                price_ticks * self._price_scale,
-                direction,
-            )
-        )
+    def _log(
+        self,
+        time: dt.datetime,
+        event_type: LobsterEventType,
+        order_id: int,
+        size: int,
+        price_ticks: int,
+        direction: int,
+    ) -> None:
+        scaled_price = price_ticks * self._price_scale
+
+        if self.msg_rec is not None:
+            row = self.msg_rec.new_row()
+            row[0] = int(time.timestamp() * 1_000_000)
+            row[1] = event_type.value
+            row[2] = order_id
+            row[3] = size  # lot
+            row[4] = scaled_price  # price * 10000
+            row[5] = direction  # 1 = buy, -1 = sell (maker side)
+
         self._record_book()
 
     def _record_book(self) -> None:
