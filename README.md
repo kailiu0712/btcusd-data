@@ -37,10 +37,10 @@ uv run main.py # (optional) pass custom arguments (e.g., --seed 42)
     - [ ] Easy Orderbook View
     - Tests
         - [x] Conformance Tests
-        - [ ] History Replay Tests
+        - [x] History Replay Tests
     - Output Tapes
         - [x] LOBSTER Message Tape
-        - [ ] LOBSTER Orderbook Snapshot Tape
+        - [x] LOBSTER Orderbook Snapshot Tape
         - [ ] Liquidation Result Tape
     - Testing Liquidation Agent
         - [ ] Almgren-Chriss
@@ -51,8 +51,8 @@ uv run main.py # (optional) pass custom arguments (e.g., --seed 42)
         - [ ] State-Dependent Santa Fe
         - [ ] Hawkes Santa Fe
 - Documentation
-    - [ ] Component-Level Design
+    - [x] Component-Level Design
     - [ ] Calibration Methodology
-    - [ ] Exchange Rules
-    - [ ] Market Structure Design
-    - [ ] Output Tape Schema
+    - [x] Exchange Rules
+    - [x] Market Structure Design
+    - [x] Output Tape Schema
