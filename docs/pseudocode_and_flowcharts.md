@@ -70,6 +70,9 @@ timestamps from Kraken as the event times.
 
 ## 2. Matching loop — `exchange.py::Exchange._match`
 
+Every `tape …` line below (and in sections 3 and 4) is a call to `_log`, which
+also records one orderbook row (section 2a).
+
 ```
 _match(now, incoming):                     # incoming: LimitOrder or MarketOrder, size in lots
     book = asks if incoming.side == BUY else bids
@@ -116,6 +119,36 @@ flowchart TD
     G -- yes --> I[remove price level] --> A
     G -- no --> A
 ```
+
+## 2a. Recording an orderbook row — `Exchange._log`, `Exchange._record_book`
+
+```
+_log(time, type, order_id, size, price_ticks, direction):
+    tape.append(LobsterEvent(time, type, order_id, size, price_ticks * price_scale, direction))
+    _record_book()
+
+_record_book():
+    if book_rec is None: return                              # book_levels = None or 0
+    row = book_rec.new_row()                                 # view into the current chunk
+    row[:] = template                                        # ask price 9999999999, bid price -9999999999, sizes 0
+    for i, (p, s) in enumerate(levels(SELL, N)): row[4i]   = p * price_scale; row[4i+1] = s
+    for i, (p, s) in enumerate(levels(BUY,  N)): row[4i+2] = p * price_scale; row[4i+3] = s
+
+levels(side, N):                                             # best first, (price_ticks, lots)
+    live = prices p in book[side] with book[side][p].total_size > 0
+    return the N best of live
+
+new_row():                                                   # RowRecorder
+    if the chunk is full: keep it in memory, or write it to <spill_dir>/orderbook_NNNNNN.npy
+                          and reuse the buffer; start at row 0
+    return the next row of the chunk
+```
+
+The `total_size > 0` filter matters. In `_match` the EXECUTION and STP lines
+are logged *before* the emptied level is removed (`del book[best]` at the end
+of the level loop), so at that moment the level still exists with
+`total_size == 0`. Without the filter the row would show a level of size 0 and
+push a real level out of the top N.
 
 ## 3. Limit order entry — `Exchange._handle_limit`
 

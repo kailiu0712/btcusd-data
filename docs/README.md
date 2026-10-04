@@ -9,5 +9,5 @@
 | [event_tape_schema.md](event_tape_schema.md) | the LOBSTER tape we write today and the proposed authoritative event tape, liquidation tape and snapshot tape |
 
 Code that backs the documents: `kernel.py`, `exchange.py`, `agent/`,
-`recorder.py`, `tests/history_replay/` (historical replay), `tests/` (39 conformance
+`recorder.py`, `tests/history_replay/` (historical replay), `tests/` (76 conformance
 tests + 9 replay tests).

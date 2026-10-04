@@ -1,6 +1,7 @@
 import datetime as dt
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from exchange import (
@@ -21,6 +22,18 @@ from exchange import (
 NOW = dt.datetime(2026, 1, 1, 9, 30)
 ALICE, BOB, CHARLIE = 1, 2, 3
 BUY, SELL = Side.BUY, Side.SELL
+COL_TIME, COL_TYPE, COL_ORDER_ID, COL_SIZE, COL_PRICE, COL_DIR = range(6)
+
+
+def last_event(ex):
+    row = ex.msg_rec.to_array()[-1]
+    return (
+        LobsterEventType(row[COL_TYPE]),
+        int(row[COL_ORDER_ID]),
+        int(row[COL_SIZE]),
+        int(row[COL_PRICE]),
+        int(row[COL_DIR]),
+    )
 
 
 def limit(agent, side, price, size, **kwargs):
@@ -112,14 +125,7 @@ class TestPartialFills:
         assert exchange.orders_by_id[1].size == 6
         assert book(exchange) == ([], [(100, 6)])
 
-        event = exchange.tape[-1]
-        assert (
-            event.event_type,
-            event.order_id,
-            event.size,
-            event.price,
-            event.direction,
-        ) == (
+        assert last_event(exchange) == (
             LobsterEventType.EXECUTION_VISIBLE,
             1,
             4,
@@ -195,14 +201,7 @@ class TestMarketableLimits:
         assert exchange.orders_by_id[2].size == 6
         assert book(exchange) == ([(100, 6)], [])
 
-        event = exchange.tape[-1]
-        assert (
-            event.event_type,
-            event.order_id,
-            event.size,
-            event.price,
-            event.direction,
-        ) == (
+        assert last_event(exchange) == (
             LobsterEventType.SUBMISSION,
             2,
             6,
@@ -248,8 +247,7 @@ class TestCancellations:
         assert book(exchange) == ([], [])
         assert exchange.orders_by_id == {}
 
-        event = exchange.tape[-1]
-        assert (event.event_type, event.order_id, event.size) == (
+        assert last_event(exchange)[:3] == (
             LobsterEventType.DELETION,
             1,
             5,
@@ -284,8 +282,9 @@ class TestCancellations:
         assert send(exchange, CancelOrderMsg(ALICE, 1)) == [
             (ALICE, DoneMsg(1, "canceled"))
         ]
-        assert exchange.tape[-1].event_type == LobsterEventType.DELETION
-        assert exchange.tape[-1].size == 6
+        ev_type, _, size, _, _ = last_event(exchange)
+        assert ev_type == LobsterEventType.DELETION
+        assert size == 6
         assert book(exchange) == ([], [])
 
     def test_cancel_rejected_for_invalid_order_states(self, exchange):
@@ -318,7 +317,7 @@ class TestGridAndValidation:
         assert out == [(ALICE, OrderRejectedMsg(0, "invalid price/size increment"))]
         assert book(exchange) == ([], [])
         assert exchange.orders_by_id == {}
-        assert exchange.tape == []
+        assert len(exchange.msg_rec) == 0
 
         # Failed order should not consume sequence IDs
         assert send(exchange, limit(ALICE, BUY, 100, 5))[0] == (
@@ -337,7 +336,7 @@ class TestGridAndValidation:
             assert isinstance(rejected, OrderRejectedMsg)
 
         assert book(ex) == ([(10001, 1)], [])
-        assert ex.tape[-1].price == 10001 * 100
+        assert ex.msg_rec.to_array()[-1, COL_PRICE] == 10001 * 100
 
     def test_tick_size_must_fit_lobster_fixed_point(self):
         with pytest.raises(ValueError):
@@ -353,7 +352,7 @@ class TestEmptyBookAndSnapshots:
             (ALICE, DoneMsg(1, "no_liquidity")),
         ]
         assert book(exchange) == ([], [])
-        assert exchange.tape == []
+        assert len(exchange.msg_rec) == 0
 
     def test_market_order_exceeding_liquidity_does_not_rest(self, exchange):
         send(exchange, limit(ALICE, SELL, 100, 3))
@@ -400,14 +399,14 @@ class TestPostOnly:
     def test_post_only_order_crossing_logic(self, exchange, side, price, crosses):
         send(exchange, limit(ALICE, BUY, 99, 5))
         send(exchange, limit(ALICE, SELL, 101, 5))
-        tape_len = len(exchange.tape)
+        tape_len = len(exchange.msg_rec)
 
         out = send(exchange, limit(BOB, side, price, 5, post_only=True))
         if crosses:
             assert out == [
                 (BOB, OrderRejectedMsg(0, "post_only order would cross the book"))
             ]
-            assert len(exchange.tape) == tape_len
+            assert len(exchange.msg_rec) == tape_len
             assert 3 not in exchange.orders_by_id
             assert book(exchange) == ([(99, 5)], [(101, 5)])
         else:
@@ -423,7 +422,7 @@ class TestSelfTradePrevention:
         assert fills(out) == []
         assert DoneMsg(1, "self-trade") in msgs(out)
         assert book(exchange) == ([], [])
-        assert [e.event_type for e in exchange.tape] == [
+        assert event_types(exchange) == [
             LobsterEventType.SUBMISSION,
             LobsterEventType.DELETION,
         ]
@@ -436,7 +435,7 @@ class TestSelfTradePrevention:
         assert not any(isinstance(m, DoneMsg) and m.order_id == 1 for m in msgs(out))
         assert exchange.orders_by_id[1].size == 2
         assert book(exchange) == ([], [(100, 2)])
-        assert exchange.tape[-1].event_type == LobsterEventType.PARTIAL_CANCEL
+        assert last_event(exchange)[0] == LobsterEventType.PARTIAL_CANCEL
 
     def test_self_trade_then_trades_with_queue_behind(self, exchange):
         send(exchange, limit(ALICE, SELL, 100, 2))
@@ -459,3 +458,124 @@ class TestSelfTradePrevention:
         assert fills(out) == []
         assert book(exchange) == ([(100, 3)], [])
         assert exchange.orders_by_id[2].size == 3
+
+
+EMPTY_ASK, EMPTY_BID = 9_999_999_999, -9_999_999_999
+SCALE = 10_000  # tick_size=1.0 -> price * 10000
+
+
+def make_exchange(**kwargs):
+    return Exchange(0, MagicMock(), tick_size=1.0, lot_size=1.0, **kwargs)
+
+
+def lobster_row(asks=(), bids=(), levels=10, scale=SCALE):
+    """expected LOBSTER row: AskP1, AskS1, BidP1, BidS1, AskP2, ..."""
+    row = [0] * (4 * levels)
+    row[0::4] = [EMPTY_ASK] * levels
+    row[2::4] = [EMPTY_BID] * levels
+    for i, (p, s) in enumerate(asks):
+        row[4 * i], row[4 * i + 1] = p * scale, s
+    for i, (p, s) in enumerate(bids):
+        row[4 * i + 2], row[4 * i + 3] = p * scale, s
+    return row
+
+
+def rows(ex):
+    return ex.book_rec.to_array().tolist()
+
+
+def event_types(ex):
+    if len(ex.msg_rec) == 0:
+        return []
+    return [LobsterEventType(t) for t in ex.msg_rec.to_array()[:, COL_TYPE]]
+
+
+def run_scenario(ex):
+    """mixed flow: resting orders, sweep, cancel, STP, marketable limit"""
+    send(ex, limit(ALICE, SELL, 100, 3))
+    send(ex, limit(BOB, SELL, 101, 3))
+    send(ex, limit(ALICE, BUY, 98, 4))
+    send(ex, market(CHARLIE, BUY, 4))  # sweeps 100, partially 101
+    send(ex, CancelOrderMsg(ALICE, 3))
+    send(ex, limit(BOB, BUY, 99, 2))
+    send(ex, market(BOB, SELL, 1))  # STP against own bid
+    send(ex, limit(CHARLIE, BUY, 101, 5))  # marketable, remainder rests
+    ex.kernel_stop(NOW)
+
+
+class TestTapeRecording:
+    def test_msg_and_book_rec_row_alignment(self):
+        ex = make_exchange()
+        run_scenario(ex)
+
+        assert len(ex.msg_rec) > 0
+        assert len(ex.msg_rec) == len(ex.book_rec)
+        assert ex.msg_rec.to_array().shape == (len(ex.book_rec), 6)
+        assert ex.msg_rec.to_array().dtype == np.int64
+
+    def test_no_rows_without_events(self, exchange):
+        send(exchange, market(ALICE, BUY, 5))
+        send(exchange, limit(ALICE, BUY, 100.5, 5))
+        send(exchange, CancelOrderMsg(ALICE, 99))
+
+        assert len(exchange.msg_rec) == 0
+        assert len(exchange.book_rec) == 0
+        assert exchange.msg_rec.to_array().shape == (0, 6)
+
+    def test_rows_match_get_snapshot_after_every_message(self):
+        ex = make_exchange()
+        script = [
+            limit(ALICE, SELL, 100, 3),
+            limit(BOB, SELL, 101, 3),
+            limit(ALICE, BUY, 98, 4),
+            market(CHARLIE, BUY, 4),
+            limit(BOB, BUY, 99, 2),
+            market(BOB, SELL, 1),
+            limit(CHARLIE, BUY, 101, 5),
+            CancelOrderMsg(CHARLIE, 8),
+        ]
+        for msg in script:
+            n_before = len(ex.msg_rec)
+            send(ex, msg)
+            if len(ex.msg_rec) == n_before:
+                continue
+            snap = ex.get_snapshot()
+            assert rows(ex)[-1] == lobster_row(asks=snap.asks, bids=snap.bids), msg
+
+
+class TestSpillEquivalence:
+    def test_spill_and_memory_exchanges_agree(self, tmp_path):
+        mem = make_exchange()
+        spill = make_exchange(
+            spill_dir=tmp_path,
+            book_chunk_rows=2,
+        )
+        run_scenario(mem)
+        run_scenario(spill)
+
+        assert len(spill.book_rec) == len(spill.msg_rec) == len(mem.msg_rec)
+        assert len(list(tmp_path.glob("orderbook_*.npy"))) > 1
+        assert len(list(tmp_path.glob("message_*.npy"))) > 1
+        assert (mem.msg_rec.to_array() == spill.msg_rec.to_array()).all()
+        assert (mem.book_rec.to_array() == spill.book_rec.to_array()).all()
+
+    def test_kernel_stop_flushes_tail_to_disk(self, tmp_path):
+        ex = make_exchange(
+            spill_dir=tmp_path,
+            book_chunk_rows=1000,
+        )
+        send(ex, limit(ALICE, BUY, 100, 5))
+        assert list(tmp_path.glob("*.npy")) == []
+
+        ex.kernel_stop(NOW)
+        msg_files = list(tmp_path.glob("message_*.npy"))
+        assert len(msg_files) == 1
+        # [time, event_type, order_id, size, price, direction]
+        assert msg_files[0].is_file()
+        assert np.load(msg_files[0])[0, 1:].tolist() == [
+            LobsterEventType.SUBMISSION.value,
+            1,
+            5,
+            100 * SCALE,
+            1,
+        ]

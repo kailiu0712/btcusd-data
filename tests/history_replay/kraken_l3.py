@@ -19,28 +19,8 @@ price, qty         floats.  modify.qty is the NEW remaining quantity, not a delt
 order_id           Kraken order id (string); NaN on trade rows.
 trade_id, ord_type trade rows only.
 
-Feed semantics learned from the data (see docs/historical_validation.md)
------------------------------------------------------------------------
-* A 'snapshot' block is the full book restricted to the top 100 price
-  levels per side.  A new block arrives every 1-4 minutes; it is a hard
-  re-sync point.
-* A snapshot follows a collector reconnect, and the book channel is silent
-  while it reconnects: 2.6-4.3 s on 2026-08-04 (3 reconnects in 24 h) but
-  30-117 s on 2026-07-04 (168 reconnects, the first collection run).
-  ``gap_s`` on each checkpoint records this and the report separates clean
-  snapshots (gap <= 1 s) from the rest.
-* Kraken does not send a delete when an order leaves the 100-level window,
-  so a reconstructed book holds deeper orders than the next snapshot;
-  snapshot comparisons are restricted to the snapshot's price range.
-* A day file is cut at midnight, so it starts mid-session without a
-  snapshot (2026-08-04: first snapshot at 09:10).  Events before the first
-  snapshot are skipped by default (``wait_for_snapshot``).
-* Orders that enter the 100-level window are sent as 'add' with their
-  original event_timestamp; orders that leave it are sent as 'delete'.
-  So an order id can be added more than once during a day and that is
-  not a data error.
-* A price amendment is delete + add with the same order id.
-* A quantity amendment or a partial fill is 'modify' (same id, new qty).
+Feed semantics (snapshot blocks, reconnect gaps, window re-entries, amendments, the midnight
+cut): see docs/historical_validation.md section 1.
 """
 
 from __future__ import annotations
@@ -58,7 +38,7 @@ SNAPSHOT, ADD, MODIFY, DELETE, TRADE = 0, 1, 2, 3, 4
 
 @dataclass(slots=True)
 class DayTable:
-    """Column arrays for one day, in replay order (received_at_ns)."""
+    """Column arrays for one day, in replay order (exchange time)."""
 
     n: int
     etype: np.ndarray  # int8, ETYPE_CODE
@@ -76,12 +56,9 @@ class DayTable:
     n_dup_trades: int = 0  # trade rows dropped as re-delivered duplicates (same trade_id)
 
 
-def load_day(path: str | Path, limit: int | None = None) -> DayTable:
+def load_day(path: str | Path) -> DayTable:
     """Read one parquet file and return flat arrays in replay order."""
-    df = pd.read_parquet(path)
-    if limit is not None:
-        df = df.iloc[:limit]
-    return from_dataframe(df, str(path))
+    return from_dataframe(pd.read_parquet(path), str(path))
 
 
 def from_dataframe(df: pd.DataFrame, path: str = "<memory>") -> DayTable:
