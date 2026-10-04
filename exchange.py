@@ -3,7 +3,10 @@ import heapq
 import itertools
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Optional, Union
+from pathlib import Path
+from typing import Iterator, Optional, Union
+
+import numpy as np
 
 from kernel import AgentId, Kernel
 
@@ -133,6 +136,87 @@ class LobsterEvent:
     direction: int  # 1 = buy, -1 = sell (maker side)
 
 
+# LOBSTER sentinels for empty levels
+_EMPTY_ASK_PRICE = 9_999_999_999
+_EMPTY_BID_PRICE = -9_999_999_999
+
+
+class RowRecorder:
+    """
+    spill_dir=None  -> in memory
+    spill_dir=path  -> written to npy
+    """
+
+    def __init__(
+        self,
+        n_cols: int,
+        chunk_rows: int = 1 << 16,
+        spill_dir: Optional[Union[str, Path]] = None,
+        prefix: str = "orderbook",
+    ) -> None:
+        self.n_cols = n_cols
+        self.chunk_rows = chunk_rows
+        self.spill_dir = Path(spill_dir) if spill_dir is not None else None
+        self.prefix = prefix
+        if self.spill_dir is not None:
+            self.spill_dir.mkdir(parents=True, exist_ok=True)
+
+        self._buf = np.empty((chunk_rows, n_cols), dtype=np.int64)
+        self._n = 0  # rows used in _buf
+        self._chunks: list[np.ndarray] = []  # full chunks (in-memory mode)
+        self._files: list[Path] = []  # spilled chunks (spill mode)
+        self.n_rows = 0
+
+    def __len__(self) -> int:
+        return self.n_rows
+
+    def new_row(self) -> np.ndarray:
+        if self._n == self.chunk_rows:
+            self._rollover()
+        row = self._buf[self._n]
+        self._n += 1
+        self.n_rows += 1
+        return row
+
+    def _spill(self, rows: np.ndarray) -> None:
+        if self.spill_dir is None:
+            return
+        path = self.spill_dir / f"{self.prefix}_{len(self._files):06d}.npy"
+        np.save(path, rows)
+        self._files.append(path)
+
+    def _rollover(self) -> None:
+        if self.spill_dir is None:
+            self._chunks.append(self._buf)
+            self._buf = np.empty((self.chunk_rows, self.n_cols), dtype=np.int64)
+        else:
+            self._spill(self._buf)
+        self._n = 0
+
+    def flush(self) -> None:
+        if self.spill_dir is not None and self._n > 0:
+            self._spill(self._buf[: self._n])
+            self._n = 0
+
+    def iter_chunks(self) -> Iterator[np.ndarray]:
+        for f in self._files:
+            yield np.load(f, mmap_mode="r")
+        yield from self._chunks
+        if self._n:
+            yield self._buf[: self._n]
+
+    def to_array(self) -> np.ndarray:
+        chunks = list(self.iter_chunks())
+        if not chunks:
+            return np.empty((0, self.n_cols), dtype=np.int64)
+        return np.concatenate(chunks)
+
+    def to_csv(self, path: Union[str, Path]) -> None:
+        with open(path, "wb") as f:
+            for chunk in self.iter_chunks():
+                np.savetxt(f, chunk, fmt="%d", delimiter=",")
+
+
 class Exchange:
     """a single-pair FIFO exchange"""
 
@@ -142,6 +226,9 @@ class Exchange:
         kernel: Kernel,
         tick_size: float = 0.01,
         lot_size: float = 1e-8,
+        book_levels: Optional[int] = 10,  # None / 0 disables book recording
+        book_spill_dir: Optional[Union[str, Path]] = None,
+        book_chunk_rows: int = 1 << 16,
     ):
         self.my_id = my_id
         self.kernel = kernel
@@ -165,13 +252,25 @@ class Exchange:
         self._order_seq = itertools.count(1)
         self.tape: list[LobsterEvent] = []
 
+        self.book_levels = book_levels or 0
+        self.book_rec: Optional[RowRecorder] = None
+        if self.book_levels > 0:
+            self.book_rec = RowRecorder(
+                4 * self.book_levels, book_chunk_rows, book_spill_dir, "orderbook"
+            )
+            # row template: every level empty
+            self._book_template = np.zeros(4 * self.book_levels, dtype=np.int64)
+            self._book_template[0::4] = _EMPTY_ASK_PRICE
+            self._book_template[2::4] = _EMPTY_BID_PRICE
+
     # protocol
 
     def kernel_start(self, start_time: dt.datetime) -> None:
         pass
 
     def kernel_stop(self, stop_time: dt.datetime) -> None:
-        pass
+        if self.book_rec is not None:
+            self.book_rec.flush()
 
     def on_wakeup(self, current_time: dt.datetime) -> None:
         pass
@@ -419,10 +518,11 @@ class Exchange:
         book = self.bids if side is Side.BUY else self.asks
         if not book:
             return []
+        live = (p for p, lvl in book.items() if lvl.total_size > 0)
         prices = (
-            heapq.nlargest(depth, book.keys())
+            heapq.nlargest(depth, live)
             if side is Side.BUY
-            else heapq.nsmallest(depth, book.keys())
+            else heapq.nsmallest(depth, live)
         )
         return [(p, book[p].total_size) for p in prices]
 
@@ -455,15 +555,7 @@ class Exchange:
 
     # internal
 
-    def _log(
-        self,
-        time: dt.datetime,
-        event_type: LobsterEventType,
-        order_id: int,
-        size: int,
-        price_ticks: int,
-        direction: int,
-    ) -> None:
+    def _log(self, time, event_type, order_id, size, price_ticks, direction) -> None:
         self.tape.append(
             LobsterEvent(
                 time,
@@ -474,6 +566,22 @@ class Exchange:
                 direction,
             )
         )
+        self._record_book()
+
+    def _record_book(self) -> None:
+        """one LOBSTER orderbook row = book state right after the latest message"""
+        if self.book_rec is None:
+            return
+        row = self.book_rec.new_row()
+        row[:] = self._book_template
+        n = self.book_levels
+        scale = self._price_scale
+        for i, (p, s) in enumerate(self._levels(Side.SELL, n)):
+            row[4 * i] = p * scale
+            row[4 * i + 1] = s
+        for i, (p, s) in enumerate(self._levels(Side.BUY, n)):
+            row[4 * i + 2] = p * scale
+            row[4 * i + 3] = s
 
     def _route(self, agent_id: AgentId, msg) -> None:
         self.kernel.send_message(self.my_id, agent_id, msg)
