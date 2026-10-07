@@ -5,16 +5,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from agent.liquidation import LiquidationBot
 from agent.market_maker import MarketMaker
 from agent.noise_trader import NoiseTrader
-from exchange import Exchange
+from exchange import Exchange, Side
 from kernel import Kernel
 
 seed = 42
 rng = np.random.default_rng(seed)
 
 start_time = dt.datetime(2026, 8, 24, 1, 15, 0)
-sim_duration = dt.timedelta(hours=0.2)
+sim_duration = dt.timedelta(hours=2)
 stop_time = start_time + sim_duration
 
 # from Kai's Coinbase SOL/USD analysis
@@ -73,7 +74,22 @@ noise_trader = NoiseTrader(
     trade_size=order_size,
 )
 
-kernel.set_agents([exchange, market_maker, noise_trader])
+liq_start = start_time + dt.timedelta(minutes=30)
+liq_end = start_time + dt.timedelta(minutes=90)
+liquidation_bot = LiquidationBot(
+    my_id=LIQUIDATION_BOT_ID,
+    exchange_id=EXCHANGE_ID,
+    kernel=kernel,
+    side=Side.SELL,
+    total_quantity=order_size * 10,
+    start_time=liq_start,
+    end_time=liq_end,
+    num_slices=20,
+    spill_dir=spill_dir,
+    report_filename="liquidation_report.csv",
+)
+
+kernel.set_agents([exchange, market_maker, noise_trader, liquidation_bot])
 print("Executing discrete-event simulation...")
 kernel.run(start_time, stop_time, progress_bar=True)
 print("Simulation complete. All CSV tapes and execution reports flushed.")
