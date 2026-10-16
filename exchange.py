@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import datetime as dt
 import heapq
 import itertools
@@ -43,12 +45,6 @@ class CancelOrderMsg:
     order_id: int
 
 
-@dataclass(slots=True)
-class BookSnapshotRequestMsg:
-    agent_id: AgentId
-    depth: int = 10
-
-
 # exchange -> agent
 
 
@@ -80,12 +76,6 @@ class DoneMsg:
     reason: str  # "filled" | "canceled" | "no_liquidity" | "self-trade"
 
 
-@dataclass(slots=True)
-class BookSnapshotMsg:
-    bids: list[tuple[int, int]]  # (price_tick, total_lots)
-    asks: list[tuple[int, int]]
-
-
 # internal order representation
 
 
@@ -114,6 +104,107 @@ class PriceLevel:
     def __init__(self) -> None:
         self.total_size: int = 0
         self.orders: dict[int, LimitOrder] = {}
+
+
+# read-only book view
+
+
+@dataclass(frozen=True, slots=True)
+class Level:
+    """one aggregated price level (L2): no order ids, no agent ids"""
+
+    price: float  # USD
+    size: float  # base units
+    price_ticks: int
+    lots: int
+
+
+class BookView:
+    """
+    Read-only, zero-latency L2 view of an Exchange's order book.
+    """
+
+    __slots__ = ("_ex",)
+
+    def __init__(self, exchange: Exchange) -> None:
+        object.__setattr__(self, "_ex", exchange)
+
+    def __setattr__(self, name: str, value) -> None:
+        raise AttributeError("BookView is read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("BookView is read-only")
+
+    # unit info
+
+    @property
+    def tick_size(self) -> float:
+        return self._ex.tick_size
+
+    @property
+    def lot_size(self) -> float:
+        return self._ex.lot_size
+
+    # top of book
+
+    def best_bid_ticks(self) -> Optional[int]:
+        return self._ex._best_price(Side.BUY)
+
+    def best_ask_ticks(self) -> Optional[int]:
+        return self._ex._best_price(Side.SELL)
+
+    def best_bid(self) -> Optional[float]:
+        t = self.best_bid_ticks()
+        return None if t is None else self._ex._ticks_to_price(t)
+
+    def best_ask(self) -> Optional[float]:
+        t = self.best_ask_ticks()
+        return None if t is None else self._ex._ticks_to_price(t)
+
+    def mid(self) -> Optional[float]:
+        """None unless both sides are non-empty"""
+        bid, ask = self.best_bid_ticks(), self.best_ask_ticks()
+        if bid is None or ask is None:
+            return None
+        return round((bid + ask) / 2 * self._ex.tick_size, 8)
+
+    def spread(self) -> Optional[float]:
+        """None unless both sides are non-empty"""
+        bid, ask = self.best_bid_ticks(), self.best_ask_ticks()
+        if bid is None or ask is None:
+            return None
+        return self._ex._ticks_to_price(ask - bid)
+
+    # depth
+
+    def bids(self, depth: int = 10) -> tuple[Level, ...]:
+        """best (highest) first"""
+        return self._levels(Side.BUY, depth)
+
+    def asks(self, depth: int = 10) -> tuple[Level, ...]:
+        """best (lowest) first"""
+        return self._levels(Side.SELL, depth)
+
+    def size_at(self, side: Side, price: float) -> float:
+        """resting size at an exact price; 0.0 if no level or price off-tick"""
+        ex = self._ex
+        ticks = ex._price_to_ticks(price)
+        if ticks is None:
+            return 0.0
+        level = (ex.bids if side is Side.BUY else ex.asks).get(ticks)
+        return 0.0 if level is None else ex._lots_to_size(level.total_size)
+
+    def is_empty(self, side: Side) -> bool:
+        return self._ex._best_price(side) is None
+
+    def _levels(self, side: Side, depth: int) -> tuple[Level, ...]:
+        if depth <= 0:
+            return ()
+        ex = self._ex
+        return tuple(
+            Level(ex._ticks_to_price(p), ex._lots_to_size(q), p, q)
+            for p, q in ex._levels(side, depth)
+        )
 
 
 # LOBSTER tape
@@ -238,6 +329,7 @@ class Exchange:
         self._bid_heap: list[int] = []
         self._ask_heap: list[int] = []
         self.orders_by_id: dict[int, LimitOrder] = {}
+        self._book_view = BookView(self)
         self._trade_seq = itertools.count(1)
         self._order_seq = itertools.count(1)
 
@@ -280,8 +372,6 @@ class Exchange:
             self._handle_market(current_time, msg)
         elif isinstance(msg, CancelOrderMsg):
             self._handle_cancel(current_time, msg)
-        elif isinstance(msg, BookSnapshotRequestMsg):
-            self._handle_snapshot_request(current_time, msg)
 
     # order handling
 
@@ -366,17 +456,9 @@ class Exchange:
         )
         self._route(msg.agent_id, DoneMsg(order.order_id, "canceled"))
 
-    def _handle_snapshot_request(
-        self, now: dt.datetime, msg: BookSnapshotRequestMsg
-    ) -> None:
-        bids = self._levels(Side.BUY, msg.depth)
-        asks = self._levels(Side.SELL, msg.depth)
-        self._route(msg.agent_id, BookSnapshotMsg(bids, asks))
-
-    def get_snapshot(self, depth: int = 10) -> BookSnapshotMsg:
-        bids = self._levels(Side.BUY, depth)
-        asks = self._levels(Side.SELL, depth)
-        return BookSnapshotMsg(bids, asks)
+    def book_view(self) -> BookView:
+        """read-only, zero-latency L2 view of this exchange's book"""
+        return self._book_view
 
     # matching mechanism
 

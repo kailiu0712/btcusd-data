@@ -5,8 +5,6 @@ import numpy as np
 import pytest
 
 from exchange import (
-    BookSnapshotMsg,
-    BookSnapshotRequestMsg,
     CancelOrderMsg,
     DoneMsg,
     Exchange,
@@ -63,8 +61,12 @@ def fills(out):
 
 
 def book(ex):
-    snap = ex.get_snapshot()
-    return snap.bids, snap.asks
+    """L2 book as ([(price_ticks, lots)], [(price_ticks, lots)]) via the read-only view"""
+    view = ex.book_view()
+    return (
+        [(lvl.price_ticks, lvl.lots) for lvl in view.bids()],
+        [(lvl.price_ticks, lvl.lots) for lvl in view.asks()],
+    )
 
 
 class TestPriority:
@@ -343,7 +345,7 @@ class TestGridAndValidation:
             Exchange(0, MagicMock(), tick_size=1e-5)
 
 
-class TestEmptyBookAndSnapshots:
+class TestEmptyBookAndBookView:
     @pytest.mark.parametrize("side", [BUY, SELL])
     def test_market_order_on_empty_book(self, exchange, side):
         out = send(exchange, market(ALICE, side, 5))
@@ -362,16 +364,16 @@ class TestEmptyBookAndSnapshots:
         assert DoneMsg(2, "no_liquidity") in msgs(out)
         assert book(exchange) == ([], [])
 
-    def test_empty_book_snapshot(self, exchange):
-        assert send(exchange, BookSnapshotRequestMsg(ALICE)) == [
-            (ALICE, BookSnapshotMsg([], []))
-        ]
+    def test_empty_book_view(self, exchange):
+        view = exchange.book_view()
+        assert view.bids() == () and view.asks() == ()
+        assert view.best_bid() is None and view.best_ask() is None
 
         out = send(exchange, limit(ALICE, BUY, 100, 5, post_only=True))
         assert out == [(ALICE, OrderAcceptedMsg(0, 1))]
         assert book(exchange) == ([(100, 5)], [])
 
-    def test_snapshot_aggregation_and_depth_limit(self, exchange):
+    def test_book_view_aggregation_and_depth_limit(self, exchange):
         for p in (99, 101, 100):
             send(exchange, limit(ALICE, BUY, p, 1))
         send(exchange, limit(CHARLIE, BUY, 101, 2))
@@ -379,9 +381,24 @@ class TestEmptyBookAndSnapshots:
         for p in (104, 102, 103):
             send(exchange, limit(BOB, SELL, p, 2))
 
-        snap = send(exchange, BookSnapshotRequestMsg(CHARLIE, depth=2))[0][1]
-        assert snap.bids == [(101, 3), (100, 1)]
-        assert snap.asks == [(102, 2), (103, 2)]
+        view = exchange.book_view()
+        assert [(lvl.price_ticks, lvl.lots) for lvl in view.bids(2)] == [
+            (101, 3),
+            (100, 1),
+        ]
+        assert [(lvl.price_ticks, lvl.lots) for lvl in view.asks(2)] == [
+            (102, 2),
+            (103, 2),
+        ]
+
+    def test_book_view_reads_send_no_messages(self, exchange):
+        send(exchange, limit(ALICE, BUY, 100, 5))
+        send(exchange, limit(BOB, SELL, 101, 5))
+
+        exchange.kernel.send_message.reset_mock()
+        view = exchange.book_view()
+        view.best_bid(), view.best_ask(), view.mid(), view.bids(), view.asks()
+        assert not exchange.kernel.send_message.called
 
 
 class TestPostOnly:
@@ -522,7 +539,7 @@ class TestTapeRecording:
         assert len(exchange.book_rec) == 0
         assert exchange.msg_rec.to_array().shape == (0, 6)
 
-    def test_rows_match_get_snapshot_after_every_message(self):
+    def test_rows_match_book_view_after_every_message(self):
         ex = make_exchange()
         script = [
             limit(ALICE, SELL, 100, 3),
@@ -539,8 +556,8 @@ class TestTapeRecording:
             send(ex, msg)
             if len(ex.msg_rec) == n_before:
                 continue
-            snap = ex.get_snapshot()
-            assert rows(ex)[-1] == lobster_row(asks=snap.asks, bids=snap.bids), msg
+            bids, asks = book(ex)
+            assert rows(ex)[-1] == lobster_row(asks=asks, bids=bids), msg
 
 
 class TestSpillEquivalence:
