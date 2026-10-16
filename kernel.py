@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, Callable, Optional, Protocol
 
+from tqdm import tqdm
+
 
 class EventType(Enum):
     WAKEUP = auto()
@@ -76,7 +78,12 @@ class Kernel:
 
     # simulation
 
-    def run(self, start_time: dt.datetime, stop_time: dt.datetime) -> None:
+    def run(
+        self,
+        start_time: dt.datetime,
+        stop_time: dt.datetime,
+        progress_bar: bool = False,
+    ) -> None:
         self.now = start_time
         self.stop_time = stop_time
         self._busy_until = [start_time] * len(self.agents)
@@ -84,10 +91,20 @@ class Kernel:
         for agent in self.agents:
             agent.kernel_start(start_time)
 
+        pbar = None
+        if progress_bar:
+            total_sec = (stop_time - start_time).total_seconds()
+            pbar = tqdm(total=total_sec, desc="Simulating", unit="sim-s")
+
+        last_time = start_time
         while self._queue and self._queue[0].time <= stop_time:
             event = heapq.heappop(self._queue)
             self.now = event.time
             agent_id = event.agent_id
+
+            if pbar is not None and self.now > last_time:
+                pbar.update((self.now - last_time).total_seconds())
+                last_time = self.now
 
             if self._busy_until[agent_id] > self.now:
                 self._push(
@@ -106,6 +123,10 @@ class Kernel:
             self._busy_until[agent_id] = (
                 self.now + self.compute_delay[agent_id] + self._extra_delay
             )
+
+        if pbar is not None:
+            pbar.update(max(0.0, pbar.total - pbar.n))
+            pbar.close()
 
         for agent in self.agents:
             agent.kernel_stop(self.stop_time)
