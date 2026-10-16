@@ -223,5 +223,6 @@ __marimo__/
 # (the one fixture day under tests/fixtures/ is tracked with git LFS)
 data/
 reports/
-*_tape.csv
-run_log.csv
+*.csv
+*.ipynb
+output/
