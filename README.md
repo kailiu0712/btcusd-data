@@ -34,7 +34,7 @@ uv run main.py # (optional) pass custom arguments (e.g., --seed 42)
 - Simulator Kernel
     - [ ] Speed Improvement
 - Exchange
-    - [ ] Easy Orderbook View
+    - [x] Easy Orderbook View
     - Tests
         - [x] Conformance Tests
         - [x] History Replay Tests

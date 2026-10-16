@@ -5,8 +5,6 @@ import numpy as np
 import pytest
 
 from exchange import (
-    BookSnapshotMsg,
-    BookSnapshotRequestMsg,
     CancelOrderMsg,
     DoneMsg,
     Exchange,
@@ -16,6 +14,7 @@ from exchange import (
     MarketOrderMsg,
     OrderAcceptedMsg,
     OrderRejectedMsg,
+    RowRecorder,
     Side,
 )
 
@@ -63,8 +62,12 @@ def fills(out):
 
 
 def book(ex):
-    snap = ex.get_snapshot()
-    return snap.bids, snap.asks
+    """L2 book as ([(price_ticks, lots)], [(price_ticks, lots)]) via the read-only view"""
+    view = ex.book_view()
+    return (
+        [(lvl.price_ticks, lvl.lots) for lvl in view.bids()],
+        [(lvl.price_ticks, lvl.lots) for lvl in view.asks()],
+    )
 
 
 class TestPriority:
@@ -343,7 +346,7 @@ class TestGridAndValidation:
             Exchange(0, MagicMock(), tick_size=1e-5)
 
 
-class TestEmptyBookAndSnapshots:
+class TestEmptyBookAndBookView:
     @pytest.mark.parametrize("side", [BUY, SELL])
     def test_market_order_on_empty_book(self, exchange, side):
         out = send(exchange, market(ALICE, side, 5))
@@ -362,16 +365,16 @@ class TestEmptyBookAndSnapshots:
         assert DoneMsg(2, "no_liquidity") in msgs(out)
         assert book(exchange) == ([], [])
 
-    def test_empty_book_snapshot(self, exchange):
-        assert send(exchange, BookSnapshotRequestMsg(ALICE)) == [
-            (ALICE, BookSnapshotMsg([], []))
-        ]
+    def test_empty_book_view(self, exchange):
+        view = exchange.book_view()
+        assert view.bids() == () and view.asks() == ()
+        assert view.best_bid() is None and view.best_ask() is None
 
         out = send(exchange, limit(ALICE, BUY, 100, 5, post_only=True))
         assert out == [(ALICE, OrderAcceptedMsg(0, 1))]
         assert book(exchange) == ([(100, 5)], [])
 
-    def test_snapshot_aggregation_and_depth_limit(self, exchange):
+    def test_book_view_aggregation_and_depth_limit(self, exchange):
         for p in (99, 101, 100):
             send(exchange, limit(ALICE, BUY, p, 1))
         send(exchange, limit(CHARLIE, BUY, 101, 2))
@@ -379,9 +382,24 @@ class TestEmptyBookAndSnapshots:
         for p in (104, 102, 103):
             send(exchange, limit(BOB, SELL, p, 2))
 
-        snap = send(exchange, BookSnapshotRequestMsg(CHARLIE, depth=2))[0][1]
-        assert snap.bids == [(101, 3), (100, 1)]
-        assert snap.asks == [(102, 2), (103, 2)]
+        view = exchange.book_view()
+        assert [(lvl.price_ticks, lvl.lots) for lvl in view.bids(2)] == [
+            (101, 3),
+            (100, 1),
+        ]
+        assert [(lvl.price_ticks, lvl.lots) for lvl in view.asks(2)] == [
+            (102, 2),
+            (103, 2),
+        ]
+
+    def test_book_view_reads_send_no_messages(self, exchange):
+        send(exchange, limit(ALICE, BUY, 100, 5))
+        send(exchange, limit(BOB, SELL, 101, 5))
+
+        exchange.kernel.send_message.reset_mock()
+        view = exchange.book_view()
+        view.best_bid(), view.best_ask(), view.mid(), view.bids(), view.asks()
+        assert not exchange.kernel.send_message.called
 
 
 class TestPostOnly:
@@ -522,7 +540,7 @@ class TestTapeRecording:
         assert len(exchange.book_rec) == 0
         assert exchange.msg_rec.to_array().shape == (0, 6)
 
-    def test_rows_match_get_snapshot_after_every_message(self):
+    def test_rows_match_book_view_after_every_message(self):
         ex = make_exchange()
         script = [
             limit(ALICE, SELL, 100, 3),
@@ -539,12 +557,31 @@ class TestTapeRecording:
             send(ex, msg)
             if len(ex.msg_rec) == n_before:
                 continue
-            snap = ex.get_snapshot()
-            assert rows(ex)[-1] == lobster_row(asks=snap.asks, bids=snap.bids), msg
+            bids, asks = book(ex)
+            assert rows(ex)[-1] == lobster_row(asks=asks, bids=bids), msg
+
+
+@pytest.fixture
+def chunk_files_at_cleanup(monkeypatch):
+    """kernel_stop deletes the npy chunks after merging them into CSV,
+    so record how many chunk files each recorder had right before cleanup."""
+    seen = {}
+    orig = RowRecorder.cleanup_chunks
+
+    def spy(self):
+        seen[self.prefix] = [f.name for f in self._files if f.exists()]
+        orig(self)
+
+    monkeypatch.setattr(RowRecorder, "cleanup_chunks", spy)
+    return seen
+
+
+def load_csv(path, n_cols):
+    return np.loadtxt(path, delimiter=",", dtype=np.int64, ndmin=2).reshape(-1, n_cols)
 
 
 class TestSpillEquivalence:
-    def test_spill_and_memory_exchanges_agree(self, tmp_path):
+    def test_spill_and_memory_exchanges_agree(self, tmp_path, chunk_files_at_cleanup):
         mem = make_exchange()
         spill = make_exchange(
             spill_dir=tmp_path,
@@ -554,25 +591,37 @@ class TestSpillEquivalence:
         run_scenario(spill)
 
         assert len(spill.book_rec) == len(spill.msg_rec) == len(mem.msg_rec)
-        assert len(list(tmp_path.glob("orderbook_*.npy"))) > 1
-        assert len(list(tmp_path.glob("message_*.npy"))) > 1
-        assert (mem.msg_rec.to_array() == spill.msg_rec.to_array()).all()
-        assert (mem.book_rec.to_array() == spill.book_rec.to_array()).all()
 
-    def test_kernel_stop_flushes_tail_to_disk(self, tmp_path):
+        # the run was really chunked on disk before kernel_stop merged it
+        assert len(chunk_files_at_cleanup["orderbook"]) > 1
+        assert len(chunk_files_at_cleanup["message"]) > 1
+
+        # kernel_stop leaves only the CSV tapes behind
+        assert list(tmp_path.glob("*.npy")) == []
+        msg = load_csv(tmp_path / "message.csv", 6)
+        book = load_csv(tmp_path / "orderbook.csv", mem.book_rec.n_cols)
+        assert (msg == mem.msg_rec.to_array()).all()
+        assert (book == mem.book_rec.to_array()).all()
+
+    def test_kernel_stop_flushes_tail_to_disk(self, tmp_path, chunk_files_at_cleanup):
         ex = make_exchange(
             spill_dir=tmp_path,
             book_chunk_rows=1000,
         )
         send(ex, limit(ALICE, BUY, 100, 5))
+        # chunk not full yet -> nothing spilled
         assert list(tmp_path.glob("*.npy")) == []
 
         ex.kernel_stop(NOW)
-        msg_files = list(tmp_path.glob("message_*.npy"))
-        assert len(msg_files) == 1
+
+        # the partial tail was flushed as exactly one chunk, then merged + cleaned
+        assert chunk_files_at_cleanup["message"] == ["message_000000.npy"]
+        assert list(tmp_path.glob("*.npy")) == []
+
         # [time, event_type, order_id, size, price, direction]
-        assert msg_files[0].is_file()
-        assert np.load(msg_files[0])[0, 1:].tolist() == [
+        msg = load_csv(tmp_path / "message.csv", 6)
+        assert msg.shape == (1, 6)
+        assert msg[0, 1:].tolist() == [
             LobsterEventType.SUBMISSION.value,
             1,
             5,
