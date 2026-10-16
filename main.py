@@ -1,86 +1,79 @@
 import datetime as dt
+import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from agent.market_maker import MarketMaker
 from agent.noise_trader import NoiseTrader
-from agent.value_trader import OUOracle, ValueTrader
-from exchange import Exchange, LobsterEvent
-from kernel import AgentId, Kernel
+from exchange import Exchange
+from kernel import Kernel
 
-start_time = dt.datetime(2026, 1, 1, 9, 30)
-duration: dt.timedelta = dt.timedelta(hours=1)
-n_noise_traders = 5
 seed = 42
+rng = np.random.default_rng(seed)
 
-# 0: exchange, 1: market_maker, 2: value_trader, 3...: noise traders
-kernel = Kernel(3 + n_noise_traders, default_latency=dt.timedelta(milliseconds=1))
+start_time = dt.datetime(2026, 8, 24, 1, 15, 0)
+sim_duration = dt.timedelta(hours=0.2)
+stop_time = start_time + sim_duration
 
-exchange = Exchange(AgentId(0), kernel, tick_size=0.01, lot_size=0.0001)
+# from Kai's Coinbase SOL/USD analysis
+tick_size = 0.01
+lot_size = 0.01
+order_size = 26.06
+depth_ticks = 100
+df = pd.read_csv("sol_usd_rates.csv")
+quote_rates = df["quote_rates"].tolist()
+cancel_rates = df["cancel_rates"].tolist()
+trade_rate = 0.412219
+init_price = 100.0
+volatility = 0.04320 * init_price / math.sqrt(86400)
+
+# LOBSTER recording
+book_levels = 10
+spill_dir = Path("output")
+
+EXCHANGE_ID = 0
+MARKET_MAKER_ID = 1
+NOISE_TRADER_ID = 2
+LIQUIDATION_BOT_ID = 3
+n_agents = 4
+
+kernel = Kernel(n_agents=n_agents)
+exchange = Exchange(
+    my_id=EXCHANGE_ID,
+    kernel=kernel,
+    tick_size=tick_size,
+    lot_size=lot_size,
+    book_levels=book_levels,
+    spill_dir=spill_dir,
+    msg_filename="sol_usd_message.csv",
+    orderbook_filename="sol_usd_orderbook.csv",
+)
+book = exchange.book_view()
 
 market_maker = MarketMaker(
-    AgentId(1),
-    exchange_id=AgentId(0),
+    my_id=MARKET_MAKER_ID,
+    exchange_id=EXCHANGE_ID,
     kernel=kernel,
-    wake_up_freq=dt.timedelta(seconds=1),
-    spread=0.10,
-    quote_size=1.0,
-    tick_size=0.01,
-    initial_mid=100.0,
-    rng=np.random.default_rng(seed),
+    book=book,
+    rng=rng,
+    quote_rates=quote_rates,
+    cancel_rates=cancel_rates,
+    quote_size=order_size,
+    tick_size=tick_size,
 )
 
-oracle = OUOracle(
-    start_time=start_time,
-    mu=100.0,
-    theta=0.05,
-    sigma=0.5,
-    r0=100.0,
-    rng=np.random.default_rng(seed + 1),
-)
-
-value_trader = ValueTrader(
-    AgentId(2),
-    exchange_id=AgentId(0),
+noise_trader = NoiseTrader(
+    my_id=NOISE_TRADER_ID,
+    exchange_id=EXCHANGE_ID,
     kernel=kernel,
-    oracle=oracle,
-    wake_up_freq=dt.timedelta(seconds=3),
-    obs_noise_std=0.3,
-    order_size=1.0,
-    rng=np.random.default_rng(seed + 2),
+    rng=rng,
+    trade_rate=trade_rate,
+    trade_size=order_size,
 )
 
-noise_traders = [
-    NoiseTrader(
-        AgentId(3 + i),
-        exchange_id=AgentId(0),
-        kernel=kernel,
-        wake_up_freq=dt.timedelta(seconds=2),
-        order_size=0.5,
-        rng=np.random.default_rng(seed + 100 + i),
-    )
-    for i in range(n_noise_traders)
-]
-
-agents = [exchange, market_maker, value_trader, *noise_traders]
-kernel.set_agents(agents)
-kernel.run(start_time, start_time + duration)
-
-
-def tape_to_dataframe(tape: list[LobsterEvent]) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "Time": [e.time for e in tape],
-            "Event Type": [e.event_type.value for e in tape],
-            "Order ID": [e.order_id for e in tape],
-            "Size": [e.size for e in tape],
-            "Price": [e.price for e in tape],
-            "Direction": [e.direction for e in tape],
-        }
-    )
-
-
-tape = tape_to_dataframe(exchange.tape)
-if not tape.empty:
-    print(tape.describe(include="all"))
+kernel.set_agents([exchange, market_maker, noise_trader])
+print("Executing discrete-event simulation...")
+kernel.run(start_time, stop_time, progress_bar=True)
+print("Simulation complete. All CSV tapes and execution reports flushed.")
