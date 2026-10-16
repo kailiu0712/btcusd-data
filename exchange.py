@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import gc
 import heapq
 import itertools
 from dataclasses import dataclass
@@ -243,9 +244,9 @@ class RowRecorder:
             self.spill_dir.mkdir(parents=True, exist_ok=True)
 
         self._buf = np.empty((chunk_rows, n_cols), dtype=np.int64)
-        self._n = 0  # rows used in _buf
-        self._chunks: list[np.ndarray] = []  # full chunks (in-memory mode)
-        self._files: list[Path] = []  # spilled chunks (spill mode)
+        self._n = 0
+        self._chunks: list[np.ndarray] = []
+        self._files: list[Path] = []
         self.n_rows = 0
 
     def __len__(self) -> int:
@@ -297,6 +298,15 @@ class RowRecorder:
             for chunk in self.iter_chunks():
                 np.savetxt(f, chunk, fmt="%d", delimiter=",")
 
+    def cleanup_chunks(self) -> None:
+        gc.collect()
+        for f in self._files:
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._files.clear()
+
 
 class Exchange:
     """a single-pair FIFO exchange"""
@@ -310,6 +320,8 @@ class Exchange:
         book_levels: Optional[int] = 10,  # None / 0 disables book recording
         spill_dir: Optional[Union[str, Path]] = None,
         book_chunk_rows: int = 1 << 16,
+        msg_filename: str = "message.csv",
+        orderbook_filename: str = "orderbook.csv",
     ):
         self.my_id = my_id
         self.kernel = kernel
@@ -333,6 +345,10 @@ class Exchange:
         self._trade_seq = itertools.count(1)
         self._order_seq = itertools.count(1)
 
+        self.spill_dir = Path(spill_dir) if spill_dir is not None else None
+        self.msg_filename = msg_filename
+        self.orderbook_filename = orderbook_filename
+
         self.msg_rec = RowRecorder(
             n_cols=6,
             chunk_rows=book_chunk_rows,
@@ -344,7 +360,10 @@ class Exchange:
         self.book_rec: Optional[RowRecorder] = None
         if self.book_levels > 0:
             self.book_rec = RowRecorder(
-                4 * self.book_levels, book_chunk_rows, spill_dir, "orderbook"
+                n_cols=4 * self.book_levels,
+                chunk_rows=book_chunk_rows,
+                spill_dir=spill_dir,
+                prefix="orderbook",
             )
             # row template: every level empty
             self._book_template = np.zeros(4 * self.book_levels, dtype=np.int64)
@@ -359,8 +378,23 @@ class Exchange:
     def kernel_stop(self, stop_time: dt.datetime) -> None:
         if self.msg_rec is not None:
             self.msg_rec.flush()
+            if self.spill_dir is not None:
+                msg_csv = self.spill_dir / self.msg_filename
+                self.msg_rec.to_csv(msg_csv)
+                self.msg_rec.cleanup_chunks()
+                print(
+                    f"[Exchange] Message tape saved to '{msg_csv}' ({len(self.msg_rec)} rows). Temporary chunks cleaned."
+                )
+
         if self.book_rec is not None:
             self.book_rec.flush()
+            if self.spill_dir is not None:
+                book_csv = self.spill_dir / self.orderbook_filename
+                self.book_rec.to_csv(book_csv)
+                self.book_rec.cleanup_chunks()
+                print(
+                    f"[Exchange] Orderbook snapshot tape saved to '{book_csv}' ({len(self.book_rec)} rows). Temporary chunks cleaned."
+                )
 
     def on_wakeup(self, current_time: dt.datetime) -> None:
         pass

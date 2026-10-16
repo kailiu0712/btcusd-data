@@ -14,6 +14,7 @@ from exchange import (
     MarketOrderMsg,
     OrderAcceptedMsg,
     OrderRejectedMsg,
+    RowRecorder,
     Side,
 )
 
@@ -560,8 +561,27 @@ class TestTapeRecording:
             assert rows(ex)[-1] == lobster_row(asks=asks, bids=bids), msg
 
 
+@pytest.fixture
+def chunk_files_at_cleanup(monkeypatch):
+    """kernel_stop deletes the npy chunks after merging them into CSV,
+    so record how many chunk files each recorder had right before cleanup."""
+    seen = {}
+    orig = RowRecorder.cleanup_chunks
+
+    def spy(self):
+        seen[self.prefix] = [f.name for f in self._files if f.exists()]
+        orig(self)
+
+    monkeypatch.setattr(RowRecorder, "cleanup_chunks", spy)
+    return seen
+
+
+def load_csv(path, n_cols):
+    return np.loadtxt(path, delimiter=",", dtype=np.int64, ndmin=2).reshape(-1, n_cols)
+
+
 class TestSpillEquivalence:
-    def test_spill_and_memory_exchanges_agree(self, tmp_path):
+    def test_spill_and_memory_exchanges_agree(self, tmp_path, chunk_files_at_cleanup):
         mem = make_exchange()
         spill = make_exchange(
             spill_dir=tmp_path,
@@ -571,25 +591,37 @@ class TestSpillEquivalence:
         run_scenario(spill)
 
         assert len(spill.book_rec) == len(spill.msg_rec) == len(mem.msg_rec)
-        assert len(list(tmp_path.glob("orderbook_*.npy"))) > 1
-        assert len(list(tmp_path.glob("message_*.npy"))) > 1
-        assert (mem.msg_rec.to_array() == spill.msg_rec.to_array()).all()
-        assert (mem.book_rec.to_array() == spill.book_rec.to_array()).all()
 
-    def test_kernel_stop_flushes_tail_to_disk(self, tmp_path):
+        # the run was really chunked on disk before kernel_stop merged it
+        assert len(chunk_files_at_cleanup["orderbook"]) > 1
+        assert len(chunk_files_at_cleanup["message"]) > 1
+
+        # kernel_stop leaves only the CSV tapes behind
+        assert list(tmp_path.glob("*.npy")) == []
+        msg = load_csv(tmp_path / "message.csv", 6)
+        book = load_csv(tmp_path / "orderbook.csv", mem.book_rec.n_cols)
+        assert (msg == mem.msg_rec.to_array()).all()
+        assert (book == mem.book_rec.to_array()).all()
+
+    def test_kernel_stop_flushes_tail_to_disk(self, tmp_path, chunk_files_at_cleanup):
         ex = make_exchange(
             spill_dir=tmp_path,
             book_chunk_rows=1000,
         )
         send(ex, limit(ALICE, BUY, 100, 5))
+        # chunk not full yet -> nothing spilled
         assert list(tmp_path.glob("*.npy")) == []
 
         ex.kernel_stop(NOW)
-        msg_files = list(tmp_path.glob("message_*.npy"))
-        assert len(msg_files) == 1
+
+        # the partial tail was flushed as exactly one chunk, then merged + cleaned
+        assert chunk_files_at_cleanup["message"] == ["message_000000.npy"]
+        assert list(tmp_path.glob("*.npy")) == []
+
         # [time, event_type, order_id, size, price, direction]
-        assert msg_files[0].is_file()
-        assert np.load(msg_files[0])[0, 1:].tolist() == [
+        msg = load_csv(tmp_path / "message.csv", 6)
+        assert msg.shape == (1, 6)
+        assert msg[0, 1:].tolist() == [
             LobsterEventType.SUBMISSION.value,
             1,
             5,
