@@ -32,7 +32,7 @@ uv run main.py # (optional) pass custom arguments (e.g., --seed 42)
 ## TODO
 
 - Simulator Kernel
-    - [ ] Speed Improvement
+    - [x] Speed Improvement
 - Exchange
     - [x] Easy Orderbook View
     - Tests
