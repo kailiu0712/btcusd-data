@@ -43,7 +43,7 @@ class MarketMaker:
         self.quote_size = quote_size
         self.tick_size = tick_size
         self.oracle = oracle
-        self.m = round(initial_mid / tick_size)  # reference price, in ticks
+        self.m = initial_mid / tick_size  # reference price, in ticks
 
         self.r_lo = 2 * self.quote_rates.sum()  # total limit order arrival rate
         self.cancel_rates_max = self.cancel_rates.max()
@@ -64,7 +64,7 @@ class MarketMaker:
     def kernel_start(self, start_time: dt.datetime) -> None:
         if self.oracle is not None:
             self.oracle.initialize(start_time)
-            self.m = round(self.oracle.get_price(start_time) / self.tick_size)
+            self.m = self.oracle.get_price(start_time) / self.tick_size
         self._schedule(start_time, self.r_lo)
 
     def kernel_stop(self, stop_time: dt.datetime) -> None:
@@ -72,7 +72,7 @@ class MarketMaker:
 
     def on_wakeup(self, current_time: dt.datetime) -> None:
         if self.oracle is not None:
-            self.m = round(self.oracle.get_price(current_time) / self.tick_size)
+            self.m = self.oracle.get_price(current_time) / self.tick_size
         else:
             bid, ask = self.book.best_bid_ticks(), self.book.best_ask_ticks()
             if bid is not None and ask is not None:
