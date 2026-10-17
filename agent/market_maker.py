@@ -176,8 +176,20 @@ class MarketMaker:
         )
 
     def _ticks(self, side: Side, level: int) -> int:
+        if self.oracle is None:
+            best_bid = self.book.best_bid_ticks()
+            best_ask = self.book.best_ask_ticks()
+
+            if side is Side.BUY and best_ask is not None:
+                return best_ask - level
+
+            if side is Side.SELL and best_bid is not None:
+                return best_bid + level
+
+        # fallback
         if side is Side.BUY:
             return math.ceil(self.m) - level
+
         return math.floor(self.m) + level
 
     def _usd(self, ticks: int) -> float:
