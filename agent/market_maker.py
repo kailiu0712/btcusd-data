@@ -1,6 +1,7 @@
 import datetime as dt
 import itertools
 import math
+from typing import Optional
 
 import numpy as np
 
@@ -13,7 +14,7 @@ from exchange import (
     OrderRejectedMsg,
     Side,
 )
-from kernel import AgentId, Kernel
+from kernel import AgentId, Kernel, Oracle
 
 
 class MarketMaker:
@@ -29,6 +30,7 @@ class MarketMaker:
         quote_size: float,
         tick_size: float = 0.01,
         initial_mid: float = 100.0,
+        oracle: Optional[Oracle] = None,
     ):
         self.my_id = my_id
         self.exchange_id = exchange_id
@@ -39,6 +41,7 @@ class MarketMaker:
         self.cancel_rates = np.asarray(cancel_rates, dtype=float)
         self.quote_size = quote_size
         self.tick_size = tick_size
+        self.oracle = oracle
         self.m = round(initial_mid / tick_size)  # reference price, in ticks
 
         self.r_lo = 2 * self.quote_rates.sum()  # total limit order arrival rate
@@ -50,15 +53,21 @@ class MarketMaker:
         self.resting: dict[int, tuple[Side, int]] = {}  # exchange id -> (side, ticks)
 
     def kernel_start(self, start_time: dt.datetime) -> None:
+        if self.oracle is not None:
+            self.oracle.initialize(start_time)
+            self.m = round(self.oracle.get_price(start_time) / self.tick_size)
         self._schedule(start_time, self.r_lo)
 
     def kernel_stop(self, stop_time: dt.datetime) -> None:
         pass
 
     def on_wakeup(self, current_time: dt.datetime) -> None:
-        bid, ask = self.book.best_bid_ticks(), self.book.best_ask_ticks()
-        if bid is not None and ask is not None:
-            self.m = (bid + ask) / 2  # keep the last mid if a side is empty
+        if self.oracle is not None:
+            self.m = round(self.oracle.get_price(current_time) / self.tick_size)
+        else:
+            bid, ask = self.book.best_bid_ticks(), self.book.best_ask_ticks()
+            if bid is not None and ask is not None:
+                self.m = (bid + ask) / 2  # keep the last mid if a side is empty
 
         n_levels = len(self.quote_rates)
         volume = [self._volume(level) for level in range(1, n_levels + 1)]
