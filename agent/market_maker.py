@@ -39,6 +39,7 @@ class MarketMaker:
         self.rng = rng
         self.quote_rates = np.asarray(quote_rates, dtype=float)
         self.cancel_rates = np.asarray(cancel_rates, dtype=float)
+        self.n_levels = len(self.quote_rates)
         self.quote_size = quote_size
         self.tick_size = tick_size
         self.oracle = oracle
@@ -48,9 +49,17 @@ class MarketMaker:
         self.cancel_rates_max = self.cancel_rates.max()
         self._bound = self.r_lo
 
+        # pre-allocate buffers to avoid per-wakeup array allocations
+        self._rates_buf = np.empty(2 * self.n_levels, dtype=float)
+        self._rates_buf[: self.n_levels] = 2 * self.quote_rates
+        self._cum_buf = np.empty(2 * self.n_levels, dtype=float)
+
         self._order_seq = itertools.count(1)
         self.pending: dict[int, tuple[Side, int]] = {}  # client id -> (side, ticks)
         self.resting: dict[int, tuple[Side, int]] = {}  # exchange id -> (side, ticks)
+        self.orders_at: dict[
+            tuple[Side, int], list[int]
+        ] = {}  # (side, ticks) -> [exchange id]
 
     def kernel_start(self, start_time: dt.datetime) -> None:
         if self.oracle is not None:
@@ -69,11 +78,26 @@ class MarketMaker:
             if bid is not None and ask is not None:
                 self.m = (bid + ask) / 2  # keep the last mid if a side is empty
 
-        n_levels = len(self.quote_rates)
-        volume = [self._volume(level) for level in range(1, n_levels + 1)]
-        cum = np.cumsum(
-            np.concatenate([2 * self.quote_rates, self.cancel_rates * volume])
-        )
+        n_levels = self.n_levels
+        ex = self.book._ex
+        bids = ex.bids
+        asks = ex.asks
+        lot_size = ex.lot_size
+        ceil_m = math.ceil(self.m)
+        floor_m = math.floor(self.m)
+
+        cancel_slice = self._rates_buf[n_levels:]
+        cancel_rates = self.cancel_rates
+        for i in range(n_levels):
+            lvl = i + 1
+            b_lvl = bids.get(ceil_m - lvl)
+            a_lvl = asks.get(floor_m + lvl)
+            lots = (0 if b_lvl is None else b_lvl.total_size) + (
+                0 if a_lvl is None else a_lvl.total_size
+            )
+            cancel_slice[i] = cancel_rates[i] * (lots * lot_size)
+
+        cum = np.cumsum(self._rates_buf, out=self._cum_buf)
         rate = cum[-1]  # true total intensity r_lo + sum(nu_l * V_l)
         if self.rng.random() < min(1.0, rate / self._bound):  # otherwise thinned
             u = self.rng.uniform(0, rate)
@@ -86,11 +110,21 @@ class MarketMaker:
 
     def on_message(self, current_time: dt.datetime, msg) -> None:
         if isinstance(msg, OrderAcceptedMsg):
-            self.resting[msg.order_id] = self.pending.pop(msg.client_order_id)
+            key = self.pending.pop(msg.client_order_id)
+            self.resting[msg.order_id] = key
+            self.orders_at.setdefault(key, []).append(msg.order_id)
         elif isinstance(msg, OrderRejectedMsg):
             self.pending.pop(msg.client_order_id, None)
         elif isinstance(msg, DoneMsg):
-            self.resting.pop(msg.order_id, None)
+            key = self.resting.pop(msg.order_id, None)
+            if key is not None and key in self.orders_at:
+                ids = self.orders_at[key]
+                try:
+                    ids.remove(msg.order_id)
+                    if not ids:
+                        del self.orders_at[key]
+                except ValueError:
+                    pass
 
     def _schedule(self, now: dt.datetime, rate: float) -> None:
         self._bound = rate + self.cancel_rates_max * self.quote_size * len(self.pending)
@@ -108,19 +142,28 @@ class MarketMaker:
             side,
             self._usd(ticks),
             self.quote_size,
-            post_only=True,
+            post_only=(self.oracle is None),
         )
         self.kernel.send_message(self.my_id, self.exchange_id, order)
 
     def _cancel(self, level: int) -> None:
-        ids = [
-            oid
-            for oid, (side, ticks) in self.resting.items()
-            if ticks == self._ticks(side, level)
-        ]
-        if not ids:
+        buy_key = (Side.BUY, self._ticks(Side.BUY, level))
+        sell_key = (Side.SELL, self._ticks(Side.SELL, level))
+        buy_ids = self.orders_at.get(buy_key, [])
+        sell_ids = self.orders_at.get(sell_key, [])
+        n_buy = len(buy_ids)
+        n_total = n_buy + len(sell_ids)
+        if n_total == 0:
             return
-        order_id = ids[self.rng.integers(len(ids))]
+        idx = int(self.rng.integers(n_total))
+        if idx < n_buy:
+            order_id = buy_ids.pop(idx)
+            if not buy_ids:
+                del self.orders_at[buy_key]
+        else:
+            order_id = sell_ids.pop(idx - n_buy)
+            if not sell_ids:
+                del self.orders_at[sell_key]
         del self.resting[order_id]
         self.kernel.send_message(
             self.my_id, self.exchange_id, CancelOrderMsg(self.my_id, order_id)

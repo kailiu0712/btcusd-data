@@ -18,6 +18,8 @@ class Side(Enum):
     BUY = auto()
     SELL = auto()
 
+_EPOCH = dt.datetime(1970, 1, 1)
+
 
 # agent -> exchange
 
@@ -194,6 +196,12 @@ class BookView:
             return 0.0
         level = (ex.bids if side is Side.BUY else ex.asks).get(ticks)
         return 0.0 if level is None else ex._lots_to_size(level.total_size)
+
+    def size_at_ticks(self, side: Side, ticks: int) -> float:
+        """fast path: resting size at an exact integer tick price"""
+        ex = self._ex
+        level = (ex.bids if side is Side.BUY else ex.asks).get(ticks)
+        return 0.0 if level is None else level.total_size * ex.lot_size
 
     def is_empty(self, side: Side) -> bool:
         return self._ex._best_price(side) is None
@@ -632,11 +640,10 @@ class Exchange:
         book = self.bids if side is Side.BUY else self.asks
         if not book:
             return []
-        live = (p for p, lvl in book.items() if lvl.total_size > 0)
         prices = (
-            heapq.nlargest(depth, live)
+            heapq.nlargest(depth, book.keys())
             if side is Side.BUY
-            else heapq.nsmallest(depth, live)
+            else heapq.nsmallest(depth, book.keys())
         )
         return [(p, book[p].total_size) for p in prices]
 
@@ -682,7 +689,9 @@ class Exchange:
 
         if self.msg_rec is not None:
             row = self.msg_rec.new_row()
-            row[0] = int(time.timestamp() * 1_000_000)
+            row[0] = int(
+                (time.replace(tzinfo=None) - _EPOCH).total_seconds() * 1_000_000
+            )
             row[1] = event_type.value
             row[2] = order_id
             row[3] = size  # lot
@@ -699,12 +708,14 @@ class Exchange:
         row[:] = self._book_template
         n = self.book_levels
         scale = self._price_scale
-        for i, (p, s) in enumerate(self._levels(Side.SELL, n)):
+        asks = self.asks
+        for i, p in enumerate(heapq.nsmallest(n, asks.keys())):
             row[4 * i] = p * scale
-            row[4 * i + 1] = s
-        for i, (p, s) in enumerate(self._levels(Side.BUY, n)):
+            row[4 * i + 1] = asks[p].total_size
+        bids = self.bids
+        for i, p in enumerate(heapq.nlargest(n, bids.keys())):
             row[4 * i + 2] = p * scale
-            row[4 * i + 3] = s
+            row[4 * i + 3] = bids[p].total_size
 
     def _route(self, agent_id: AgentId, msg) -> None:
         self.kernel.send_message(self.my_id, agent_id, msg)
