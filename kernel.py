@@ -27,6 +27,16 @@ class Event:
     payload: Any = field(compare=False, default=None)
 
 
+class Oracle(Protocol):
+    def initialize(self, start_time: dt.datetime) -> None:
+        """Initialize the oracle at the start of the simulation."""
+        ...
+
+    def get_price(self, current_time: dt.datetime) -> float:
+        """Return the reference price at current_time."""
+        ...
+
+
 class Agent(Protocol):
     def kernel_start(self, start_time: dt.datetime) -> None: ...
     def kernel_stop(self, stop_time: dt.datetime) -> None: ...
