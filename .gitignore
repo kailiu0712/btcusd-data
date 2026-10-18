@@ -226,3 +226,7 @@ reports/
 *.csv
 *.ipynb
 output/
+
+# experiment outputs
+results/
+logs/
